@@ -230,8 +230,11 @@ const syncScope = (run) => {
 };
 
 const syncReport = (run) => {
-  const sync = overview.sync, jira = overview.jira ?? {};
+  const sync = overview.sync;
   const fresh = syncFresh(run, sync);
+  // The Jira half counts only when this run checked Jira: a sync that stopped early leaves an older .status.json.
+  const jiraFresh = Boolean(overview.jira?.checkedAt) && (!run || new Date(overview.jira.checkedAt) >= new Date(run.startedAt));
+  const jira = jiraFresh ? overview.jira : {};
   const said = run?.result ? `<details class="outcome-text"${fresh ? '' : ' open'}><summary>What the run said</summary><div class="md">${markdown(run.result)}</div></details>` : '';
   const untouched = '<p class="small muted sync-readonly">Nothing was written to Jira or the sheet.</p>';
   if (!fresh) return `<div class="sync-report"><div class="alert alert-bad outcome">${icon('cross')}<div><b>The sync didn't finish.</b> ${run?.state === 'done' ? 'The run ended without writing its report' : 'The run failed or was stopped'}, so there are no follow-up actions; sync again to get them.</div></div>${untouched}${said}</div>`;
@@ -267,6 +270,7 @@ const syncReport = (run) => {
     <div class="alert ${run?.state === 'failed' ? 'alert-bad' : stopped ? 'alert-warn' : 'alert-ok'} outcome">${icon(stopped || run?.state === 'failed' ? 'alert' : 'check')}<div><b>${esc(sentence)}</b>${run?.state === 'failed' ? ' The run then ended with an error; see what it said below.' : ''}</div></div>
     <dl class="sync-counts">${counts.map(([label, n]) => `<div class="${n ? 'some' : ''}"><dt>${label}</dt><dd>${n}</dd></div>`).join('')}</dl>
     ${added.length ? `<ul class="sync-stories sync-added" aria-label="Stories added">${added.map(a => syncStory(a.key, a.summary)).join('')}</ul>` : ''}
+    ${jiraFresh ? '' : `<p class="small muted">This sync didn't check Jira, so there is nothing to move or retest from it${overview.jira?.checkedAt ? `; Jira was last checked ${esc(fmt(overview.jira.checkedAt))}` : ''}.</p>`}
     ${untouched}
     <h3 class="sync-head">Follow-up actions</h3>
     ${actions.length ? `<ol class="sync-actions">${actions.join('')}</ol>` : '<p class="sync-none">All up to date, nothing to follow up.</p>'}
