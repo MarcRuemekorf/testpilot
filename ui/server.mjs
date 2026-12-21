@@ -332,6 +332,8 @@ const overview = () => {
     jira: readJson(join(CASES, '.status.json')),
     moves: readJson(join(CASES, '.moves.json')) ?? {},
     scope: readJson(join(CASES, '.scope.json')),
+    sync: readJson(join(CASES, '.sync.json')),
+    lastSync: lastSync(),
     jobs: [...jobs.values()].map(publicJob),
   };
 };
@@ -461,12 +463,14 @@ ACTIONS.prepare = (keys) => ({
 
 // Sync: collect the session's topic again, then the Jira half of /status into .status.json.
 const STATUS_JSON = `{ "checkedAt": "<ISO>", "statuses": { "<KEY>": "<current Jira status>" }, "toMove": [{ "key", "summary", "tab", "row", "result", "testDate", "jira", "moveTo" }], "retest": [{ "key", "tab", "row", "result", "testDate", "jira" }], "noMove": [{ "key", "tab", "row", "result" }], "flags": [{ "key", "tab", "row", "tester", "sheet", "jira", "flag", "kind": "contradiction" | "moved-without-pass" | "sheet-lags" | "manual-open" | "other" }], "owners": { "<KEY>": { "tab", "row", "tester": "<the Tester cell as it is now, empty string when empty>" } }, "ownersCheckedAt": "<ISO>" }`;
+// What a sync found, for the sync report in the UI (next to .status.json, which holds the Jira half).
+const SYNC_JSON = `{ "syncedAt": "<ISO, when you write it>", "topic", "outcome": "collected" | "stopped-over-limit" | "nothing-new", "added": [{ "key", "summary" }], "criteriaChanged": [{ "key", "summary", "what": "<one line on what changed>" }], "candidates": [{ "key", "summary", "status": "<Jira status>", "tier": "<priority such as P0, P1, or empty>", "rows": [<row numbers>], "tester": "mine" | "empty" }], "missingName": [{ "key", "tab", "row" }], "left": { "otherTester": [{ "key", "row", "tester" }], "otherAssignee": [{ "key", "assignee" }], "archived": [{ "key" }] }, "notes": "<anything odd, or empty>" }`;
 // Whose each story is now: the inbox locks stories whose row another tester has claimed since collect.
 const OWNERS = `Also fill "owners": for every story folder in test-cases/ (folders named by a story key; not .archive), the Tester cell of its sheet row as it is now, read with one range read of the key and Tester columns. Leave out keys without a row; take the first row when a key has several. Set "ownersCheckedAt" to the time you read it.`;
 ACTIONS.sync = (topic) => ({
   title: `Sync domain ${topic}`,
   prompt: `/collect topic:"${topic}"`,
-  system: `${HEADLESS} This is a sync of the current session, started by the tester from the TestPilot UI. Collect the topic "${topic}" again and add to the current session: don't start a new one and don't ask to confirm the scope, the tester confirmed it in advance. Only when it would add more than 10 stories that aren't in the session yet, stop before collecting and list them. Afterwards, do step 6 of .claude/skills/status/SKILL.md ("To move in Jira" and the other sheet-vs-Jira flags, for every row of the session's tester with a result) and write the findings to test-cases/.status.json as ${STATUS_JSON}, with dates as DD-MM-YYYY. ${OWNERS} Read only: never write to the sheet or Jira. End with a short summary: stories added, criteria that changed, tickets to move, and stories now on another tester's name.`,
+  system: `${HEADLESS} This is a sync of the current session, started by the tester from the TestPilot UI. Collect the topic "${topic}" again and add to the current session: don't start a new one and don't ask to confirm the scope, the tester confirmed it in advance. Only when it would add more than 10 stories that aren't in the session yet, stop before collecting and list them. Afterwards, do step 6 of .claude/skills/status/SKILL.md ("To move in Jira" and the other sheet-vs-Jira flags, for every row of the session's tester with a result) and write the findings to test-cases/.status.json as ${STATUS_JSON}, with dates as DD-MM-YYYY. ${OWNERS} Then write what the sync found to test-cases/.sync.json as ${SYNC_JSON}: "added" the stories it collected that weren't in the session yet, "criteriaChanged" the stories already in the session whose acceptance criteria changed (one line on what changed), "missingName" the session's rows whose Tester cell is empty, "left" what it didn't collect and why, and "candidates" only when it stopped over the limit. When it stops over the limit, also write test-cases/.scope.json as ${SCOPE_JSON} with "mode": "import", the topic, and the candidates as "stories" (with "tier" and "tester"), so the tester picks them in the UI; never ask the tester which ones to collect. Write .sync.json last, also when nothing changed. Read only: never write to the sheet or Jira. End with one status sentence, such as "Collected 3 new stories.", "Stopped before collecting: 14 new stories is over the limit of 10." or "Nothing new.", and no question: the UI shows the rest from the files.`,
   allowed: READ_TOOLS, disallowed: WRITE_TOOLS,
 });
 // A story's attachments, downloaded and read on the tester's request: collect only lists them.
@@ -488,11 +492,11 @@ ACTIONS['jira-check'] = (key) => ({
 });
 
 // A new session, in two runs: the scope first (nothing written but .scope.json), then the collect itself.
-const SCOPE_JSON = `{ "mode": "session" or "import", "topic", "checkedAt": "<ISO>", "stories": [{ "key", "summary", "status", "rows": [<row numbers>] }], "notFound": [{ "key", "reason" }], "missingName": [{ "key", "tab", "row" }], "othersRows": [{ "key", "tab", "row", "tester" }], "skipped": [{ "key", "tab", "row", "reason" }], "notes": "<anything odd, or empty>" }`;
+const SCOPE_JSON = `{ "mode": "session" or "import", "topic", "checkedAt": "<ISO>", "stories": [{ "key", "summary", "status", "rows": [<row numbers>], "tier": "<optional: priority such as P0>", "tester": "<optional: mine | empty, whose the Tester cell is>" }], "notFound": [{ "key", "reason" }], "missingName": [{ "key", "tab", "row" }], "othersRows": [{ "key", "tab", "row", "tester" }], "skipped": [{ "key", "tab", "row", "reason" }], "notes": "<anything odd, or empty>" }`;
 ACTIONS['session-scope'] = (topic) => ({
   title: `Check the scope of ${topic}`,
   prompt: `/collect topic:"${topic}"`,
-  system: `${HEADLESS} The tester wants to start a new session on topic "${topic}" from the TestPilot UI. Do steps 1 to 3 of collect only: resolve the scope, then write it to test-cases/.scope.json as ${SCOPE_JSON} with "mode": "session", and stop. Don't write source.md and don't change config.json: the tester confirms the scope in the UI first. If the topic matches no sheet rows, say so in "notes" with the Jira search you would offer, and leave "stories" empty.`,
+  system: `${HEADLESS} The tester wants to start a new session on topic "${topic}" from the TestPilot UI. Do steps 1 to 3 of collect only: resolve the scope, then write it to test-cases/.scope.json as ${SCOPE_JSON} with "mode": "session" (leave "tier" and "tester" out), and stop. Don't write source.md and don't change config.json: the tester confirms the scope in the UI first. If the topic matches no sheet rows, say so in "notes" with the Jira search you would offer, and leave "stories" empty.`,
   allowed: READ_TOOLS, disallowed: WRITE_TOOLS,
 });
 ACTIONS['session-start'] = (topic, keys) => ({
@@ -506,7 +510,7 @@ ACTIONS['session-start'] = (topic, keys) => ({
 ACTIONS['import-scope'] = (topic, keys) => ({
   title: `Look up ${keys.length === 1 ? keys[0] : `${keys.length} tickets`}`,
   prompt: `/collect ${keys.join(' ')}`,
-  system: `${HEADLESS} The tester imports these tickets into the current session (topic "${topic}") from the TestPilot UI: ${keys.join(', ')}. Take every sheet row of these keys whatever its topic (the tester chose this for imports); rows assigned to another tester are still left out. Do steps 1 to 3 of collect only: resolve the scope for exactly these keys, then write it to test-cases/.scope.json as ${SCOPE_JSON} with "mode": "import" and "topic": "${topic}", and stop. Keys that aren't on this Jira site, or that don't exist, go in "notFound" with the reason; a sub-task with its own sheet row goes in "stories" as itself (its parent only as context, in "notes"); a sub-task without its own row goes in as its parent story, with the reason in "notes". Don't write source.md and don't change config.json: the tester confirms first.`,
+  system: `${HEADLESS} The tester imports these tickets into the current session (topic "${topic}") from the TestPilot UI: ${keys.join(', ')}. Take every sheet row of these keys whatever its topic (the tester chose this for imports); rows assigned to another tester are still left out. Do steps 1 to 3 of collect only: resolve the scope for exactly these keys, then write it to test-cases/.scope.json as ${SCOPE_JSON} with "mode": "import" and "topic": "${topic}" (leave "tier" and "tester" out), and stop. Keys that aren't on this Jira site, or that don't exist, go in "notFound" with the reason; a sub-task with its own sheet row goes in "stories" as itself (its parent only as context, in "notes"); a sub-task without its own row goes in as its parent story, with the reason in "notes". Don't write source.md and don't change config.json: the tester confirms first.`,
   allowed: READ_TOOLS, disallowed: WRITE_TOOLS,
 });
 ACTIONS['import-start'] = (topic, keys) => ({
@@ -549,6 +553,25 @@ Answers (JSON): ${JSON.stringify(answers)}`,
 
 const jobs = new Map();
 const QA_JOB = 'QA-ACCESS';
+// The last sync, for the sync report: the one in memory, or after a restart the newest sync log
+// (its start from the file name, its reply and end from the events). Cached per file and mtime.
+let syncLogCache = null;
+const lastSync = () => {
+  const live = [...jobs.values()].filter(j => j.action === 'sync').at(-1);
+  if (live) return publicJob(live);
+  const logs = existsSync(JOBS_DIR) ? readdirSync(JOBS_DIR).filter(f => /^\d+-SESSION-sync\.jsonl$/.test(f)) : [];
+  const file = logs.sort((a, b) => Number(b.split('-')[0]) - Number(a.split('-')[0]))[0];
+  if (!file) return null;
+  const at = mtime(join(JOBS_DIR, file));
+  if (syncLogCache?.file === file && syncLogCache.at === at) return syncLogCache.run;
+  const events = (readText(join(JOBS_DIR, file)) ?? '').split('\n').flatMap(l => { try { return l.trim() ? [JSON.parse(l)] : []; } catch { return []; } });
+  const end = events.findLast(e => e.type === 'end'), result = events.findLast(e => e.type === 'result');
+  const run = { id: file.replace(/\.jsonl$/, ''), key: SESSION_JOB, action: 'sync', title: 'Sync', fromLog: true,
+    // A log without an end event is a run the server didn't see finish: it didn't finish.
+    state: end?.state ?? 'failed', startedAt: new Date(Number(file.split('-')[0])).toISOString(), endedAt: end?.at ?? at, result: result?.text ?? null };
+  syncLogCache = { file, at, run };
+  return run;
+};
 const publicJob = (j) => ({ id: j.id, key: j.key, keys: j.keys, targets: j.targets, action: j.action, title: j.title, state: j.state, startedAt: j.startedAt, endedAt: j.endedAt, result: j.result });
 const busy = (key) => [...jobs.values()].some(j => j.state === 'running' && j.keys.includes(key));
 
