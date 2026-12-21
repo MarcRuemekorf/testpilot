@@ -213,7 +213,72 @@ const openSession = (mode) => {
 $('session-close').onclick = () => sessionDlg.close();
 sessionDlg.addEventListener('close', () => { sessionStream?.close(); sessionStream = null; });
 
+// --- Sync report: what a sync found (.sync.json) and the Jira half (.status.json), as follow-up actions ---
+
+// A sync's .sync.json counts only when the run wrote it: one older than the run's start is from an earlier sync.
+const syncFresh = (run, sync) => Boolean(sync?.syncedAt) && (!run || new Date(sync.syncedAt) >= new Date(run.startedAt));
+const summaryOf = (key) => overview.stories.find(x => x.key === key)?.summary ?? overview.archived?.find(x => x.key === key)?.summary ?? '';
+const tierRank = (t) => { const m = /^P(\d+)/i.exec(String(t ?? '')); return m ? Number(m[1]) : 99; };
+// One story in a report list: "KEY summary", linking to the story (side: the tab it opens on).
+const syncStory = (key, summary, extra = '', side = '') =>
+  `<li><a href="#/${esc(key)}"${side ? ` data-side="${side}"` : ''}><b class="key">${esc(key)}</b> ${esc(summary || summaryOf(key))}</a>${extra}</li>`;
+const syncAction = (id, title, items, after = '') => `<li class="sync-action" data-action="${id}"><h4>${esc(title)}</h4><ul class="sync-stories">${items.join('')}</ul>${after}</li>`;
+// The import picker's ticket list from this sync: .scope.json in import mode, written by this run.
+const syncScope = (run) => {
+  const sc = overview.scope;
+  return sc?.mode === 'import' && (!run || !sc.checkedAt || new Date(sc.checkedAt) >= new Date(run.startedAt)) ? sc : null;
+};
+
+const syncReport = (run) => {
+  const sync = overview.sync, jira = overview.jira ?? {};
+  const fresh = syncFresh(run, sync);
+  const said = run?.result ? `<details class="outcome-text"${fresh ? '' : ' open'}><summary>What the run said</summary><div class="md">${markdown(run.result)}</div></details>` : '';
+  const untouched = '<p class="small muted sync-readonly">Nothing was written to Jira or the sheet.</p>';
+  if (!fresh) return `<div class="sync-report"><div class="alert alert-bad outcome">${icon('cross')}<div><b>The sync didn't finish.</b> ${run?.state === 'done' ? 'The run ended without writing its report' : 'The run failed or was stopped'}, so there are no follow-up actions; sync again to get them.</div></div>${untouched}${said}</div>`;
+  const added = sync.added ?? [], changed = sync.criteriaChanged ?? [], cands = sync.candidates ?? [], missing = sync.missingName ?? [];
+  const toMove = jira.toMove ?? [], retest = jira.retest ?? [], flags = jira.flags ?? [];
+  const others = overview.stories.filter(x => x.owner?.state === 'other');
+  const stopped = sync.outcome === 'stopped-over-limit';
+  const sentence = stopped ? `Stopped before collecting: ${cands.length} new stories is over the limit of 10.`
+    : sync.outcome === 'nothing-new' ? 'Nothing new: the domain is up to date.'
+    : `Collected ${plural(added.length, 'new story', 'new stories')}.`;
+  const counts = [['Stories added', added.length], ['Criteria changed', changed.length], ['To move in Jira', toMove.length], ['Ready for retest', retest.length], ['To check', flags.length]];
+  const scope = syncScope(run);
+  const actions = [
+    toMove.length && syncAction('move', `Move ${plural(toMove.length, 'ticket')} in Jira`, toMove.map(t => syncStory(t.key, t.summary, t.moveTo ? ` <span class="pill warn">${icon('arrow')} ${esc(t.moveTo)}</span>` : ''))),
+    retest.length && syncAction('retest', `Retest ${plural(retest.length, 'story', 'stories')} that came back to QA Testing`, retest.map(t => syncStory(t.key, t.summary))),
+    stopped && cands.length && syncAction('choose', `Choose which of ${cands.length} new tickets to collect`,
+      [...cands].sort((a, b) => tierRank(a.tier) - tierRank(b.tier)).map(c => syncStory(c.key, c.summary, `<span class="small muted"> · ${[c.tier, c.status].filter(Boolean).map(esc).join(' · ')}</span>`)),
+      `<div class="sync-action-do">${scope ? '' : '<span class="small muted">The run didn\'t save the ticket list: import them by key instead.</span>'}<button type="button" class="primary" id="sync-choose" ${scope ? '' : 'disabled'}>${icon('import')} Choose tickets</button></div>`),
+    changed.length && syncAction('changed', `Check ${plural(changed.length, 'story', 'stories')} whose criteria changed`,
+      changed.map(c => syncStory(c.key, c.summary, `<div class="small">${esc(c.what ?? '')} <a href="#/${esc(c.key)}" data-side="plan" class="sync-hint">Open the test plan and prepare it again</a></div>`))),
+    missing.length && syncAction('name', `Put your name in the Tester cell of ${plural(missing.length, 'row')}`, missing.map(r => syncStory(r.key, '', `<span class="small muted"> · ${esc(r.tab ?? '')} row ${esc(r.row)}</span>`))),
+    flags.length && syncAction('flags', `Look at ${plural(flags.length, 'mismatch', 'mismatches')} between the sheet and Jira`, flags.map(f => syncStory(f.key, f.summary, `<div class="small">${esc(f.flag ?? '')}</div>`))),
+    others.length && syncAction('owners', `${plural(others.length, 'story', 'stories')} ${others.length === 1 ? 'is' : 'are'} now on another tester's name`, others.map(x => syncStory(x.key, x.summary, x.owner?.tester ? `<span class="small muted"> · ${esc(x.owner.tester)}</span>` : ''))),
+  ].filter(Boolean);
+  const left = sync.left ?? {};
+  const reasons = [
+    ['otherTester', "On another tester's name", r => `${r.key}${r.row ? ` (row ${r.row}${r.tester ? `, ${r.tester}` : ''})` : ''}`],
+    ['otherAssignee', 'Assigned in Jira to another tester', r => `${r.key}${r.assignee ? ` (${r.assignee})` : ''}`],
+    ['archived', 'Archived', r => r.key],
+  ].filter(([id]) => left[id]?.length);
+  const nLeft = reasons.reduce((n, [id]) => n + left[id].length, 0);
+  return `<div class="sync-report">
+    <div class="alert ${run?.state === 'failed' ? 'alert-bad' : stopped ? 'alert-warn' : 'alert-ok'} outcome">${icon(stopped || run?.state === 'failed' ? 'alert' : 'check')}<div><b>${esc(sentence)}</b>${run?.state === 'failed' ? ' The run then ended with an error; see what it said below.' : ''}</div></div>
+    <dl class="sync-counts">${counts.map(([label, n]) => `<div class="${n ? 'some' : ''}"><dt>${label}</dt><dd>${n}</dd></div>`).join('')}</dl>
+    ${added.length ? `<ul class="sync-stories sync-added" aria-label="Stories added">${added.map(a => syncStory(a.key, a.summary)).join('')}</ul>` : ''}
+    ${untouched}
+    <h3 class="sync-head">Follow-up actions</h3>
+    ${actions.length ? `<ol class="sync-actions">${actions.join('')}</ol>` : '<p class="sync-none">All up to date, nothing to follow up.</p>'}
+    ${sync.notes ? `<p class="small">${esc(sync.notes)}</p>` : ''}
+    ${nLeft ? `<details class="outcome-text sync-left"><summary>Not collected <span class="count">${nLeft}</span></summary>
+      <ul>${reasons.map(([id, label, line]) => `<li><b>${label}: ${left[id].length}</b><div class="small muted">${left[id].map(r => esc(line(r))).join(', ')}</div></li>`).join('')}</ul></details>` : ''}
+    ${said}
+  </div>`;
+};
+
 const sessionOutcome = (job, state) => {
+  if (job?.action === 'sync') return syncReport(job);
   const said = job?.result ? `<details class="outcome-text" open><summary>What the run said</summary><div class="md">${markdown(job.result)}</div></details>` : '';
   if (['import-start', 'session-start'].includes(job?.action)) {
     const fresh = (job.targets ?? []).filter(k => { const st = overview.stories.find(x => x.key === k); return st?.collectedAt && new Date(st.collectedAt) >= new Date(job.startedAt); });
@@ -223,6 +288,18 @@ const sessionOutcome = (job, state) => {
   }
   return said ? `<div class="outcome-plain">${said}</div>` : '';
 };
+
+const SCOPE_GROUPS = [['mine', 'On your name'], ['empty', 'Tester cell empty']];
+const scopeGroupOf = (st) => st.tester === 'mine' ? 'mine' : 'empty';
+// A story link in the dialog leads out of it: close the dialog, and open the tab the link asks for.
+let nextSideTab = null;
+$('session-body').addEventListener('click', (e) => {
+  const a = e.target.closest('a[href^="#/"]');
+  if (!a) return;
+  nextSideTab = a.dataset.side ?? null;
+  sessionDlg.close();
+  if (location.hash === a.getAttribute('href')) { e.preventDefault(); if (nextSideTab) { sideTab = nextSideTab; nextSideTab = null; } render(); }
+});
 
 const renderSession = () => {
   const body = $('session-body');
@@ -245,6 +322,7 @@ const renderSession = () => {
       sessionStream.close();
       if (job?.state === 'running') await refresh();
       if (job.action.endsWith('-scope') && e.state === 'done' && overview.scope) { sessionView = { mode: 'scope' }; renderSession(); return; }
+      if (job.action === 'sync') { sessionView = { mode: 'sync' }; renderSession(); return; }
       // Say what the run achieved, not only that it ended: a collect run can stop without collecting.
       const ended = overview.jobs.find(j => j.id === v.id) ?? job;
       $('session-actions').insertAdjacentHTML('beforebegin', sessionOutcome(ended, e.state));
@@ -255,12 +333,27 @@ const renderSession = () => {
     if (stop) stop.onclick = () => api(`/api/jobs/${v.id}/stop`, { method: 'POST' });
     return;
   }
+  if (v.mode === 'sync') {
+    const run = overview.lastSync;
+    $('session-title').textContent = `Sync report · ${fmt(run?.endedAt ?? overview.sync?.syncedAt)}`;
+    body.innerHTML = `${syncReport(run)}<div class="dialog-actions"><button type="button" class="primary" id="session-done">${icon('check')} Close</button></div>`;
+    $('session-done').onclick = () => sessionDlg.close();
+    const choose = $('sync-choose');
+    if (choose) choose.onclick = () => { sessionView = { mode: 'scope', from: 'sync' }; renderSession(); };
+    return;
+  }
   if (v.mode === 'scope' && overview.scope) {
     const sc = overview.scope;
     const importing = sc.mode === 'import';
     $('session-title').textContent = importing ? `Import into ${sc.topic}` : `Change domain to ${sc.topic}`;
     const stories = sc.stories ?? [];
     const known = new Set(overview.stories.map(x => x.key));
+    // A sync over the limit marks whose each candidate is: those come grouped, and none is picked for the tester.
+    const grouped = stories.some(st => st.tester);
+    const scopeItem = (st, group = '') => `
+        <li><label><input type="checkbox" class="scope-pick" value="${esc(st.key)}"${group ? ` data-group="${group}"` : ' checked'}>
+          <span>${st.tier ? `<span class="pill tier">${esc(st.tier)}</span> ` : ''}<b class="key">${esc(st.key)}</b> ${esc(st.summary ?? '')}<span class="small muted"> · ${esc(st.status ?? '')}${st.rows?.length ? ` · row ${esc(st.rows.join(', '))}` : ' · no sheet row'}${known.has(st.key) ? ' · already in the inbox' : ''}</span></span></label></li>`;
+    const fromSync = v.from === 'sync';
     body.innerHTML = `
       <p class="small muted">Looked up ${esc(fmt(sc.checkedAt))}. ${importing ? `The tickets join ${esc(overview.session?.topic ?? 'the current domain')}. A ticket already in the inbox is collected again, with its latest criteria.`
         : overview.session ? `This replaces ${esc(overview.session.topic)} as your domain; its stories stay in the inbox.` : ''}</p>
@@ -273,21 +366,37 @@ const renderSession = () => {
         return swapped.length ? `<div class="alert alert-warn">${icon('alert')}<div><b>Not found as asked:</b> ${esc(swapped.join(', '))} ${swapped.length > 1 ? 'are' : 'is'} not in the list below; another ticket came back instead. Check the note below before importing.</div></div>` : '';
       })()}
       ${sc.notFound?.length ? `<div class="alert alert-warn">${icon('alert')}<div><b>Not found:</b> ${sc.notFound.map(n => `${esc(n.key)} (${esc(n.reason)})`).join(', ')}</div></div>` : ''}
-      ${stories.length ? `<ul class="scope-list">${stories.map(st => `
-        <li><label><input type="checkbox" class="scope-pick" value="${esc(st.key)}" checked>
-          <span><b class="key">${esc(st.key)}</b> ${esc(st.summary ?? '')}<span class="small muted"> · ${esc(st.status ?? '')}${st.rows?.length ? ` · row ${esc(st.rows.join(', '))}` : ' · no sheet row'}${known.has(st.key) ? ' · already in the inbox' : ''}</span></span></label></li>`).join('')}</ul>`
-        : '<p>No stories found for this domain.</p>'}
+      ${!stories.length ? '<p>No stories found for this domain.</p>'
+        : grouped ? SCOPE_GROUPS.map(([id, label]) => {
+          const list = stories.filter(st => scopeGroupOf(st) === id).sort((a, b) => tierRank(a.tier) - tierRank(b.tier));
+          return list.length ? `<section class="scope-group">
+            <label class="scope-group-head"><input type="checkbox" class="scope-all" data-group="${id}" aria-label="Select all ${esc(label)}"> <b>${esc(label)}</b> <span class="count">${list.length}</span></label>
+            <ul class="scope-list">${list.map(st => scopeItem(st, id)).join('')}</ul></section>` : '';
+        }).join('')
+        : `<ul class="scope-list">${stories.map(st => scopeItem(st)).join('')}</ul>`}
       ${sc.missingName?.length ? `<div class="alert alert-warn">${icon('alert')}<div><b>Your name is missing</b> on ${sc.missingName.map(r => `row ${esc(r.row)} (${esc(r.key)})`).join(', ')}. Add it in the sheet before reporting.</div></div>` : ''}
       ${sc.othersRows?.length ? `<div class="alert alert-info">${icon('info')}<div><b>Left out, assigned to someone else:</b> ${sc.othersRows.map(r => `${esc(r.key)} (row ${esc(r.row)}, ${esc(r.tester)})`).join(', ')}. To take one over, agree it with them and change the name in the sheet.</div></div>` : ''}
       ${sc.skipped?.length ? `<p class="small muted">Skipped: ${sc.skipped.map(r => `${esc(r.key)} (${esc(r.reason)})`).join(', ')}</p>` : ''}
       ${sc.notes ? `<p class="small">${esc(sc.notes)}</p>` : ''}
       <div class="dialog-actions">
-        <button type="button" id="scope-back">${importing ? 'Change tickets' : 'Change domain'}</button>
-        ${stories.length ? `<button type="button" class="primary" id="scope-start">${icon(importing ? 'import' : 'play')} ${importing ? 'Import' : 'Switch with'} <span id="scope-n">${stories.length}</span> ${importing ? 'tickets' : 'stories'}</button>` : ''}
+        <button type="button" id="scope-back">${fromSync ? 'Back to the report' : importing ? 'Change tickets' : 'Change domain'}</button>
+        ${stories.length ? `<button type="button" class="primary" id="scope-start"${grouped ? ' disabled' : ''}>${icon(importing ? 'import' : 'play')} ${importing ? 'Import' : 'Switch with'} <span id="scope-n">${grouped ? 0 : stories.length}</span> ${importing ? 'tickets' : 'stories'}</button>` : ''}
       </div>`;
     const picks = () => [...body.querySelectorAll('.scope-pick:checked')].map(i => i.value);
-    body.querySelectorAll('.scope-pick').forEach(c => c.onchange = () => { $('scope-n').textContent = picks().length; $('scope-start').disabled = !picks().length; });
-    $('scope-back').onclick = () => { sessionView = importing ? { mode: 'import', text: stories.map(x => x.key).join(', ') } : { mode: 'form', topic: sc.topic }; renderSession(); };
+    // Each group's header box follows its tickets: checked when all are, a dash when some are.
+    const recount = () => {
+      body.querySelectorAll('.scope-all').forEach(all => {
+        const boxes = [...body.querySelectorAll(`.scope-pick[data-group="${all.dataset.group}"]`)], on = boxes.filter(b => b.checked).length;
+        all.checked = on === boxes.length; all.indeterminate = on > 0 && on < boxes.length;
+      });
+      $('scope-n').textContent = picks().length; $('scope-start').disabled = !picks().length;
+    };
+    body.querySelectorAll('.scope-pick').forEach(c => c.onchange = recount);
+    body.querySelectorAll('.scope-all').forEach(all => all.onchange = () => {
+      body.querySelectorAll(`.scope-pick[data-group="${all.dataset.group}"]`).forEach(b => { b.checked = all.checked; });
+      recount();
+    });
+    $('scope-back').onclick = () => { if (fromSync) { sessionView = { mode: 'sync' }; renderSession(); return; } sessionView = importing ? { mode: 'import', text: stories.map(x => x.key).join(', ') } : { mode: 'form', topic: sc.topic }; renderSession(); };
     const start = $('scope-start');
     if (start) start.onclick = async () => {
       try {
@@ -509,6 +618,7 @@ const renderInbox = () => {
         <button id="inbox-collapse" class="icon-btn" aria-label="Collapse inbox" title="Collapse inbox  [">${icon('panel')}</button>
       </div>
     </div>
+    ${lastSyncAt() && !sessionJob() ? `<button type="button" class="linkish sync-last" id="sync-last" title="Reopen what the last sync found">${icon('refresh')} Last sync report · ${esc(fmt(lastSyncAt()))}</button>` : ''}
     <label class="search">${icon('search')}<input type="search" id="search" placeholder="Search key or title" aria-label="Search tickets" value="${esc(filter.q)}"><span class="kbd" aria-hidden="true">/</span></label>
     <div class="scope-chips" role="group" aria-label="Whose tickets">
       ${SCOPES.map(([id, label]) => `<button class="chip${inboxScope === id ? ' on' : ''}" aria-pressed="${inboxScope === id}" data-scope="${id}">${label} <span class="chip-n">${open(id)}</span></button>`).join('')}
@@ -521,6 +631,7 @@ const renderInbox = () => {
   inboxEl.querySelectorAll('[data-scope]').forEach(b => b.onclick = () => { inboxScope = b.dataset.scope; savePref('inbox-scope', inboxScope); renderInbox(); });
   $('sync').onclick = () => sessionJob() ? openSession() : startSync();
   $('import').onclick = () => openSession('import');
+  $('sync-last')?.addEventListener('click', () => openSession('sync'));
   $('inbox-collapse').onclick = () => setCollapsed(true);
   $('filters-open').onclick = () => toggleFilters();
   const checkAll = $('jira-check-all');
@@ -561,6 +672,8 @@ const renderRail = () => {
 };
 
 const sessionJob = () => overview.jobs.find(j => j.key === 'SESSION' && j.state === 'running') ?? null;
+// When the last sync ended, from the run (in memory or its log) or else its .sync.json.
+const lastSyncAt = () => overview.lastSync?.endedAt ?? overview.lastSync?.startedAt ?? overview.sync?.syncedAt ?? null;
 const startSync = async () => {
   try { await api('/api/sync', { method: 'POST' }); await refresh(); openSession(); } catch (e) { alert(e.message); }
 };
@@ -2165,6 +2278,7 @@ const parseHash = () => {
 const route = async () => {
   const h = parseHash();
   if (h.key !== story?.key) { sideTab = null; manualDrafts.clear(); skipFor = null; noRetestFor = null; }
+  if (nextSideTab) { sideTab = nextSideTab; nextSideTab = null; }
   view = h.view; viewCase = h.caseId;
   if (!overview) await loadOverview();
   await loadStory(h.key);

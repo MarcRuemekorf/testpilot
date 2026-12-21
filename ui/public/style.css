@@ -593,6 +593,38 @@ button.step-open:hover { background: none; border: 0; }
 .scope-list input { margin-top: 3px; accent-color: var(--accent); }
 .scope-list .key { font-family: var(--mono); font-size: 12px; margin-right: 4px; }
 .session-dialog .alert { margin: 0 0 10px; }
+/* Sync report: summary, counts, follow-up actions; the ticket picker's groups. */
+.sync-report { min-width: 0; }
+.sync-counts { display: grid; grid-template-columns: repeat(auto-fit, minmax(92px, 1fr)); gap: 6px; margin: 0 0 8px; }
+.sync-counts div { padding: 8px 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--sunken); min-width: 0; }
+.sync-counts dt { font-size: 11px; color: var(--faint); line-height: 1.3; }
+.sync-counts dd { margin: 2px 0 0; font-size: 18px; font-weight: 600; color: var(--dim); font-variant-numeric: tabular-nums; }
+.sync-counts .some dd { color: var(--ink); }
+.sync-readonly { margin: 0 0 14px; }
+.sync-head { font-size: 13px; font-weight: 600; margin: 0 0 8px; }
+.sync-actions { list-style: none; margin: 0 0 12px; padding: 0; display: grid; gap: 8px; }
+.sync-action { padding: 10px 12px; border-radius: 10px; border: 1px solid var(--line-2); background: var(--card); min-width: 0; }
+.sync-action h4 { margin: 0 0 6px; font-size: 13px; font-weight: 600; }
+.sync-stories { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; font-size: 13px; max-height: 220px; overflow-y: auto; }
+.sync-stories li { min-width: 0; overflow-wrap: anywhere; }
+.sync-stories a { color: var(--ink-2); text-decoration: none; }
+.sync-stories a:hover { color: var(--link-hover); }
+.sync-stories .key { font-family: var(--mono); font-size: 12px; color: var(--link); margin-right: 4px; }
+.sync-stories .pill { margin-left: 6px; line-height: 18px; }
+.sync-stories .sync-hint { color: var(--link); font-size: 12px; }
+.sync-added { margin: 0 0 8px; padding: 0 2px; }
+.sync-action-do { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px 12px; margin-top: 10px; }
+.sync-none { font-size: 13px; color: var(--muted); margin: 0 0 12px; }
+.sync-left ul { margin: 6px 0 0; padding-left: 18px; font-size: 13px; display: grid; gap: 6px; }
+.sync-left .small { overflow-wrap: anywhere; }
+.sync-last { display: flex; align-items: center; gap: 6px; margin: -4px 16px 10px; color: var(--muted); }
+.sync-last svg { width: 12px; height: 12px; }
+.scope-group { margin: 12px 0; }
+.scope-group .scope-list { margin-top: 6px; }
+.scope-group-head { display: flex; align-items: center; gap: 8px; padding: 0 4px; font-size: 13px; cursor: pointer; }
+.scope-group-head input { accent-color: var(--accent); }
+.scope-group-head .count { color: var(--faint); font-weight: 500; }
+.pill.tier { padding: 0 6px; line-height: 18px; font-size: 11px; font-family: var(--mono); }
 .confirm-dialog { width: min(480px, calc(100% - 32px)); }
 .confirm-dialog h2 { margin: 0 0 12px; font-size: 17px; }
 .confirm-dialog p { margin: 0 0 10px; font-size: 13px; color: var(--ink-2); }
