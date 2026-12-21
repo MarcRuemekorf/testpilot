@@ -113,7 +113,7 @@ const nextStep = (s) => {
       const r = s.report;
       if (r && !r.posted && !r.skipped && r.at > (s.resultsAt ?? '')) return r.questions
         ? { label: 'Answer the draft\'s open questions, then redraft', action: 'report-draft' }
-        : { label: `The draft posts nothing${r.nothingToPost ? `: ${r.nothingToPost}` : ''}`, action: null };
+        : { label: 'Nothing to report', action: null };
       return s.results?.row ? { label: 'Every case has a result: draft the report', action: 'report-draft' } : { label: 'Nothing automated: row left unchanged', action: null };
     }
     case 'drafted': {
@@ -132,10 +132,19 @@ const nextStep = (s) => {
 // "## Jira status" and other notes about the ticket are not posts.
 const JIRA_POST = /^## Jira(?::|[ \t]*$|[ \t]+(?:drafts?|comment|bug)\b)/gim;
 // What the draft posts, as the report skill lists it in report.json next to report.md. It holds while
-// it is at least as new as report.md: a redraft rewrites both, and an edit in the UI keeps it current.
+// it is at least as new as report.md, or both were written by the same draft run from the UI (which
+// may touch report.md again after report.json, say for "Feedback applied"): a redraft rewrites both,
+// and an edit in the UI keeps it current.
+const sameDraftRun = (key, ...times) => {
+  const runs = existsSync(JOBS_DIR) ? readdirSync(JOBS_DIR).filter(f => f.endsWith(`-${key}-report-draft.jsonl`)) : [];
+  return runs.some(f => {
+    const start = new Date(Number(f.split('-')[0])).toISOString(), end = mtime(join(JOBS_DIR, f));
+    return end && times.every(t => t >= start && t <= end);
+  });
+};
 const reportPlanOf = (dir) => {
   const at = mtime(join(dir, 'report.json')), md = mtime(join(dir, 'report.md'));
-  const plan = at && md && at >= md ? readJson(join(dir, 'report.json')) : null;
+  const plan = at && md && (at >= md || sameDraftRun(dir.split(sep).at(-1), at, md)) ? readJson(join(dir, 'report.json')) : null;
   return plan && Array.isArray(plan.posts) && Array.isArray(plan.cells) ? plan : null;
 };
 
