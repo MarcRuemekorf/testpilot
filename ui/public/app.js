@@ -89,6 +89,8 @@ const CASE_CLS = { passed: 'ok', failed: 'bad', blocked: 'warn', flaky: 'warn' }
 const CLOSED_LANES = new Set(['Done', 'Closed', 'Resolved', 'Released']);
 // Reported (or skipped) and closed in Jira: finished, even with cases still without a result.
 const closedInJira = (s) => (s.reported || s.stage === 'skipped' || s.report?.posted) && CLOSED_LANES.has(jiraStatus(s.key)) && !s.retest;
+// The next step of a draft that posts nothing; the draft's nothingToPost says why.
+const NOTHING_TO_POST = 'Nothing to report';
 const MOVE_TO = { Passed: 'Next version', 'Passed with remarks': 'Next version', Failed: 'More Work Required', Blocked: 'More Work Required' };
 const stagePill = (s) => `<span class="stage stage-${esc(s)}"><i aria-hidden="true"></i>${esc(STAGES[s]?.label ?? s)}</span>`;
 const statePill = (s, partial = false) => s ? `<span class="pill ${STATE_CLS[s] ?? ''}${partial ? ' partial' : ''}" ${partial ? 'title="Result of the cases tested so far. The sheet waits until every case has a result."' : ''}>${esc(s)}${partial ? ' so far' : ''}</span>` : '';
@@ -1428,6 +1430,10 @@ const nextSection = () => {
   if (a === 'report-post') return card({ title: 'Review the draft, then approve to post it', why: 'The draft shows exactly what goes to Jira and the sheet.',
     actions: `<a class="button primary big" href="#/${key}/report">${icon('review')} Review report</a>`, side: skipButton });
   if (story.stage === 'reported' && r?.row?.sheetState) return moveCard([MOVE_TO[r.row.sheetState]].filter(Boolean));
+  // The reason reads as text under a short title, with the draft and the case to redo at hand.
+  if (story.next.label === NOTHING_TO_POST) return card({ title: NOTHING_TO_POST,
+    why: esc(story.report?.nothingToPost ?? 'It has no Jira post and changes no sheet cell.'),
+    actions: `<a class="button primary big" href="#/${key}/report">${icon('review')} See the draft</a>${redoButton()}`, side: prepAgain });
   if (story.next.label) return card({ title: esc(story.next.label), actions: '', side: prepAgain });
   return '';
 };
@@ -1742,7 +1748,7 @@ const renderReportMain = () => {
     // A draft that posts nothing (no Jira post, no sheet cell that changes) has no Approve: it says why,
     // and what comes first. Results newer than the draft ask for a new one.
     detailEl.innerHTML = `${head}<div class="report-wrap"><article class="report-doc">${!rep.posted && !rep.skipped
-      ? `<div class="alert alert-info">${icon('info')}<div><b>This draft posts nothing.</b> ${esc(rep.nothingToPost ?? 'It has no Jira post and changes no sheet cell.')}<p style="margin:6px 0 0"><b>Next:</b> ${esc(story.next.label)}</p></div></div>
+      ? `<div class="alert alert-info">${icon('info')}<div><b>Nothing to report.</b> ${esc(rep.nothingToPost ?? 'It has no Jira post and changes no sheet cell.')}${story.next.label && story.next.label !== NOTHING_TO_POST ? `<p style="margin:6px 0 0"><b>Next:</b> ${esc(story.next.label)}</p>` : ''}</div></div>
         ${fold('draft', 'The draft', `<div class="md">${markdown(rep.text)}</div>`)}`
       : `<p class="note">A note, not a draft: nothing here would be posted.</p><div class="md">${markdown(rep.text)}</div>`}</article></div>`;
     return;
@@ -1824,7 +1830,7 @@ const renderReportSide = () => {
   sideEl.dataset.view = `${story.key}/report`;
   if (!m?.reviewable) {
     sideEl.innerHTML = `<div class="pane-scroll"><section class="side-section"><h2>Nothing to review</h2>
-      <p class="small muted">${m ? 'This draft has nothing to post.' : 'No draft yet.'} ${esc(story.next.label ?? '')}</p>
+      <p class="small muted">${m ? `This draft has nothing to post. ${esc(story.report?.nothingToPost ?? '')}` : `No draft yet. ${esc(story.next.label ?? '')}`}</p>
       <a class="button" href="#/${esc(story.key)}">Back to the ticket</a></section></div>`;
     return;
   }
