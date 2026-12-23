@@ -114,7 +114,12 @@ const nextStep = (s) => {
       if (r && !r.posted && !r.skipped && r.at > (s.resultsAt ?? '')) return r.questions
         ? { label: 'Answer the draft\'s open questions, then redraft', action: 'report-draft' }
         : { label: 'Nothing to report', action: null };
-      return s.results?.row ? { label: 'Every case has a result: draft the report', action: 'report-draft' } : { label: 'Nothing automated: row left unchanged', action: null };
+      if (s.results?.row) return { label: 'Every case has a result: draft the report', action: 'report-draft' };
+      // No row to record: every case skipped (by a decision the tester still holds), or nothing automated.
+      const ran = s.results?.cases ?? [];
+      return ran.length && ran.every(r => r.status === 'skipped')
+        ? { label: 'Every case was skipped: row left unchanged', action: null }
+        : { label: 'Nothing automated: row left unchanged', action: null };
     }
     case 'drafted': {
       const behind = runBehind(s);
@@ -167,15 +172,22 @@ const reportState = (text, plan = null) => {
   };
 };
 
-// The e2e cases the last run doesn't answer: a case without a result, or a plan that changed after the
-// tests were written (planDigest, as /test records it). Results of another plan can't be reported.
+// The e2e cases the last run doesn't answer: a case without a result, a plan that changed after the
+// tests were written (planDigest, as /test records it), or a case the run skipped that a newer decision
+// covers (say, "Retest now" after a skip: decisions don't change the digest). Results of another plan
+// can't be reported.
 const runBehind = (s) => {
   if (!s.results || !s.cases) return null;
-  const missing = s.cases.cases.filter(c => c.automation === 'e2e' && !s.results.cases?.some(r => r.id === c.id)).length;
+  const e2e = s.cases.cases.filter(c => c.automation === 'e2e');
+  const missing = e2e.filter(c => !s.results.cases?.some(r => r.id === c.id)).length;
   const changed = Boolean(s.results.planDigest) && s.results.planDigest !== planDigest(s.cases);
-  if (!missing && !changed) return null;
-  const why = [changed && 'The test plan changed after the last run', missing && `${missing} check${missing > 1 ? 's' : ''} without a result`].filter(Boolean).join(', ');
-  return { missing, changed, label: `${why}: run the tests` };
+  const runAt = new Date(s.results.runAt ?? 0);
+  const decided = e2e.filter(c => s.results.cases?.find(r => r.id === c.id)?.status === 'skipped'
+    && (s.cases.decisions ?? []).some(d => d.cases?.includes(c.id) && new Date(d.decidedAt) > runAt)).length;
+  if (!missing && !changed && !decided) return null;
+  const why = [changed && 'The test plan changed after the last run', !changed && decided && 'A decision changed after the last run',
+    missing && `${missing} check${missing > 1 ? 's' : ''} without a result`].filter(Boolean).join(', ');
+  return { missing, changed, decided, label: `${why}: run the tests` };
 };
 
 // The tester skips the report of a story that needs none, with the reason, or undoes that.
