@@ -724,7 +724,9 @@ const toggleFilters = (open = filtersPanel.hidden) => {
 // --- Middle: story context, configuration and test actions -------------------------------
 
 // The top bar of every ticket screen: where you are on the left, receipts from Jira and the sheet on the right.
-const topbar = (crumbs, right = '') => `<div class="topbar"><nav class="crumbs" aria-label="Breadcrumb"><a class="back-link icon-btn" href="#/" aria-label="Back to the inbox">${icon('back')}</a>${crumbs}</nav><div class="topbar-right">${right}</div></div>`;
+const topbar = (crumbs, right = '') => `<div class="topbar"><nav class="crumbs" aria-label="Breadcrumb"><a class="back-link icon-btn" href="#/" aria-label="Back to the inbox">${icon('back')}</a>${crumbs}${jiraLink()}</nav><div class="topbar-right">${right}</div></div>`;
+// Every story screen's header (topbar) ends with a link to the ticket in Jira, when the config names the Jira site.
+const jiraLink = () => jiraUrl(story.key) ? `<a class="ext small" href="${esc(jiraUrl(story.key))}" target="_blank" rel="noopener" aria-label="Open ${esc(story.key)} in Jira">Open in Jira ${icon('external')}</a>` : '';
 const crumbKey = (here) => `<a class="key" href="#/${esc(story.key)}">${esc(story.key)}</a><span>/</span><span class="here">${esc(here)}</span>`;
 // The ticket's Jira status; a click checks this ticket alone (also for tickets not collected here).
 const jiraChip = () => {
@@ -967,7 +969,7 @@ const renderOverview = () => {
     : o?.state === 'unclaimed' ? `<div class="alert alert-info">${icon('info')}<div><b>Nobody's name is on sheet row ${esc(o.row)} yet.</b> Put yours in the Tester column before you test it, so no one else picks it up.
         <div class="buttons"><button class="primary" data-claim ${running ? 'disabled' : ''} title="Puts your name in the Tester cell">${icon('user')} Collect</button></div></div></div>` : '';
   detailEl.innerHTML = `
-    ${topbar(`${topic ? `<span>${esc(topic)}</span><span>/</span>` : ''}<span class="key">${esc(story.key)}</span>${src.type ? `<span class="pill">${esc(src.type)}</span>` : ''}${src.tier ? `<span class="pill">${esc(src.tier)}</span>` : ''}${jiraUrl(story.key) ? `<a class="ext small" href="${esc(jiraUrl(story.key))}" target="_blank" rel="noopener">Open in Jira ${icon('external')}</a>` : ''}`,
+    ${topbar(`${topic ? `<span>${esc(topic)}</span><span>/</span>` : ''}<span class="key">${esc(story.key)}</span>${src.type ? `<span class="pill">${esc(src.type)}</span>` : ''}${src.tier ? `<span class="pill">${esc(src.tier)}</span>` : ''}`,
       `${jiraChip()}${sheetChip()}${whoChip()}`)}
     <div class="main-body">
       <h1>${esc(src.summary ?? c?.story?.summary ?? story.key)}</h1>
