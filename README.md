@@ -182,8 +182,9 @@ the Jira site, and a Google account that can edit the test-case sheet.
    instead, you need your own Google Cloud OAuth client, and the tool names
    in the skills then need to change.
 
-4. **Point e2e at your app and a model.** `e2e.config.ts` reads the app
-   URL from `APP_URL`. For agent steps it uses the Vercel AI Gateway, which
+4. **Point e2e at your app and a model.** Copy `e2e.config.example.ts` to
+   `e2e.config.ts` and `.env.e2e.example` to `.env.e2e`, and list your test
+   accounts in both. `e2e.config.ts` reads the app URL from `APP_URL`. For agent steps it uses the Vercel AI Gateway, which
    reads `AI_GATEWAY_API_KEY`:
 
    ```bash
@@ -226,10 +227,10 @@ The report skill only runs when you type its command.
 ```text
 .claude/skills/        pipeline skills (and a link to the e2e skill)
 .agents/skills/e2e/    the e2e skill, written by `npx e2e init`
-e2e.config.ts          app target and model for agent steps
-tests/                 generated e2e tests
+e2e.config.example.ts  app target, accounts and model; copy to e2e.config.ts (git-ignored)
+tests/                 generated e2e tests (git-ignored, apart from example.e2e.ts)
 test-cases/            pipeline working files (git-ignored)
-.e2e/                  run output: report, traces, cache (mostly git-ignored)
+.e2e/                  run output: report, traces, cache (git-ignored)
 ```
 
 `test-cases/` is git-ignored on purpose. It holds Jira story content,
