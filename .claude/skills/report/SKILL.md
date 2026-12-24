@@ -161,6 +161,14 @@ take comments on it, and post it:
   sections, and nothing nests a post one level deeper. No other heading
   starts with "Jira" or "Sheet": a note on the ticket's lane is
   `## Ticket in Jira`, not `## Jira status`.
+- **Earlier rounds**: when `report.md` already holds a report (a retest or
+  a redraft after posting), the new draft goes at the top and everything
+  from earlier rounds goes last, under one `## Earlier reports` section:
+  each round's posted record as `### Posted on DD-MM-YYYY`, its drafts
+  summarised or as `###` sections. No earlier `## Posted`, `## Skipped`,
+  `## Jira:` or `## Sheet` heading stays at level 2: the UI reads a level-2
+  "Posted" after the draft as this draft being posted, and would skip the
+  review. Step 6 then appends the new `## Posted` section at the very end.
 - **`report.json`**: after `report.md`, write
   `test-cases/<KEY>/report.json`, listing exactly what approving the draft
   posts. The TestPilot UI offers "Approve & post" only when it lists
