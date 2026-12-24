@@ -89,6 +89,8 @@ const CASE_CLS = { passed: 'ok', failed: 'bad', blocked: 'warn', flaky: 'warn' }
 const CLOSED_LANES = new Set(['Done', 'Closed', 'Resolved', 'Released']);
 // Reported (or skipped) and closed in Jira: finished, even with cases still without a result.
 const closedInJira = (s) => (s.reported || s.stage === 'skipped' || s.report?.posted) && CLOSED_LANES.has(jiraStatus(s.key)) && !s.retest;
+// Closed in Jira while the story is still open here (never reported or skipped): the tester may mark it finished.
+const closedOpen = (s) => CLOSED_LANES.has(jiraStatus(s.key)) && !(s.reported || s.stage === 'skipped' || s.report?.posted) && s.owner?.state !== 'other';
 // The next step of a draft that posts nothing; the draft's nothingToPost says why.
 const NOTHING_TO_POST = 'Nothing to report';
 const MOVE_TO = { Passed: 'Next version', 'Passed with remarks': 'Next version', Failed: 'More Work Required', Blocked: 'More Work Required' };
@@ -576,7 +578,7 @@ const renderInbox = () => {
       <a class="item ${story?.key === s.key ? 'on' : ''}" href="#/${esc(s.key)}">
         <div class="item-top">
           <span class="key">${esc(s.key)}${isRunning(s.key) ? '<span class="running-spin" role="img" aria-label="Running" title="A run is in progress"></span>' : ''}</span>
-          <span class="flags">${ownerPill(s.owner)}${s.place.mismatch ? `<span class="pill bad mismatch" title="${esc(s.place.mismatch)}">${icon('alert')} Jira</span>` : ''}${statePill(s.rowState, s.rowPartial)}${s.tier ? `<span class="tier">${esc(s.tier)}</span>` : ''}</span>
+          <span class="flags">${ownerPill(s.owner)}${closedOpen(s) ? `<span class="pill" title="${esc(jiraStatus(s.key))} in Jira: mark it finished on the story page if nothing is left to test">${esc(jiraStatus(s.key))}</span>` : ''}${s.place.mismatch ? `<span class="pill bad mismatch" title="${esc(s.place.mismatch)}">${icon('alert')} Jira</span>` : ''}${statePill(s.rowState, s.rowPartial)}${s.tier ? `<span class="tier">${esc(s.tier)}</span>` : ''}</span>
         </div>
         <div class="desc">${esc(s.summary)}</div>
         <div class="item-foot ${tone ? `tone-${tone}` : ''}"><span class="dot" aria-hidden="true"></span><span class="stage-name">${esc(stage)}</span>${detail ? `<span class="next-line">· ${esc(detail)}</span>` : ''}</div>
@@ -1455,6 +1457,8 @@ const bindManual = (el) => {
 // The story whose report the tester is about to skip: the card then asks for the reason.
 let skipFor = null;
 let noRetestFor = null;
+// The story the tester is about to mark as finished (closed in Jira, never reported): the card asks why.
+let finishFor = null;
 // Folded reference (decisions, source.md, attachment cards); one the tester opens stays open on re-render.
 const openFolds = new Set();
 const fold = (id, title, body, count = '') => `<details class="fold" data-fold-id="${id}"${openFolds.has(id) ? ' open' : ''}>
@@ -1471,7 +1475,19 @@ const card = ({ title, why = '', extra = '', alert = '', actions = '', side = ''
 const qaAlert = () => `<div class="alert alert-warn inline" role="alert">${icon('lock')}<span>Automated runs need QA access, and yours ${overview.qaAccess.saved ? 'expired' : 'isn\'t saved'}.${qaState() === 'renewing' ? ' Renewing: sign in in the window that opened.' : ''}</span></div>`;
 const renewButton = () => `<button class="primary big" data-renew ${qaState() === 'renewing' ? 'disabled' : ''}>${icon('lock')} ${qaState() === 'renewing' ? 'Renewing access…' : 'Renew access'}</button>`;
 
+// A story closed in Jira but still open here gets a note above its next step, which stays: the tester
+// may still test it, or mark it finished. Finishing skips the report with the Jira status as the reason.
 const nextSection = () => {
+  if (isRunning(story.key) || !closedOpen(story)) return nextCard();
+  const lane = esc(jiraStatus(story.key));
+  if (finishFor === story.key) return card({ title: 'Mark as finished?',
+    why: `${esc(story.key)} is ${lane} in Jira. The story leaves the inbox; nothing is posted to Jira or written to the sheet. Undo brings it back.`,
+    extra: `<input type="text" class="reason" id="finish-reason" maxlength="400" placeholder="Optional, for example: tested by the developer" aria-label="Why this story is finished">`,
+    actions: `<button class="primary big" data-finish="confirm">${icon('check')} Mark as finished</button><button class="big" data-finish="cancel">Cancel</button>` });
+  return `<div class="alert alert-info">${icon('info')}<div><b>${lane} in Jira.</b> The ticket is closed. If nothing is left to test here, mark the story as finished.
+      <p style="margin:6px 0 0"><button data-finish="ask">${icon('check')} Mark as finished…</button></p></div></div>${nextCard()}`;
+};
+const nextCard = () => {
   const r = story.results, c = story.cases, a = story.next.action, key = esc(story.key);
   const running = isRunning(story.key);
   const e2e = c?.cases?.filter(k => k.automation === 'e2e').length ?? 0;
@@ -1491,6 +1507,9 @@ const nextSection = () => {
   if (story.owner?.state === 'other') return '';
   if (closedInJira(story)) {
     const untested = story.manualOpen ?? 0;
+    if (story.stage === 'skipped') return card({ done: true, title: `${esc(jiraStatus(story.key))} in Jira`,
+      why: `Finished without a report: ${esc(story.report?.skipReason ?? 'no reason given')}. Nothing was posted to Jira or written to the sheet.`,
+      actions: `<button class="big" data-skip="undo">${icon('back')} Undo</button>` });
     return card({ done: true, title: `${esc(jiraStatus(story.key))} in Jira`, why: `The ticket is closed and your report is in${untested ? `. ${plural(untested, 'case')} never got a result; nothing is left to record for ${untested > 1 ? 'them' : 'it'}` : ''}.` });
   }
   if (skipFor === story.key && ['report-draft', 'report-post'].includes(a)) return card({ title: 'Why does this story need no report?',
@@ -1561,8 +1580,10 @@ const bindNext = (root) => {
   root.querySelectorAll('[data-moved]').forEach(b => b.onclick = () => markMoved(b.dataset.moved));
   root.querySelectorAll('[data-skip]').forEach(b => b.onclick = () => skipReport(b.dataset.skip));
   root.querySelectorAll('[data-noretest]').forEach(b => b.onclick = () => noRetest(b.dataset.noretest));
+  root.querySelectorAll('[data-finish]').forEach(b => b.onclick = () => finishStory(b.dataset.finish));
   root.querySelectorAll('[data-renew]').forEach(b => b.onclick = renewAccess);
   if (skipFor === story.key) $('skip-reason')?.focus();
+  if (finishFor === story.key) $('finish-reason')?.focus();
   if (noRetestFor === story.key) $('noretest-reason')?.focus();
 };
 
@@ -1625,6 +1646,17 @@ const skipReport = async (step) => {
   try {
     story = { ...story, ...await api(`/api/stories/${story.key}/skip-report`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(step === 'undo' ? { undo: true } : { reason }) }) };
     skipFor = null;
+    await refresh();
+  } catch (e) { alert(e.message); }
+};
+
+// Marking a story finished skips its report, with the Jira status (and the tester's note) as the reason.
+const finishStory = async (step) => {
+  if (step === 'ask' || step === 'cancel') { finishFor = step === 'ask' ? story.key : null; renderDetail(); return; }
+  const note = $('finish-reason')?.value.trim() ?? '';
+  try {
+    story = { ...story, ...await api(`/api/stories/${story.key}/skip-report`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ reason: `${jiraStatus(story.key)} in Jira${note ? `: ${note}` : ''}` }) }) };
+    finishFor = null;
     await refresh();
   } catch (e) { alert(e.message); }
 };
@@ -2283,7 +2315,7 @@ const parseHash = () => {
 };
 const route = async () => {
   const h = parseHash();
-  if (h.key !== story?.key) { sideTab = null; manualDrafts.clear(); skipFor = null; noRetestFor = null; }
+  if (h.key !== story?.key) { sideTab = null; manualDrafts.clear(); skipFor = null; noRetestFor = null; finishFor = null; }
   if (nextSideTab) { sideTab = nextSideTab; nextSideTab = null; }
   view = h.view; viewCase = h.caseId;
   if (!overview) await loadOverview();
