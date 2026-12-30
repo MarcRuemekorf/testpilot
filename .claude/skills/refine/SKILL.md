@@ -1,6 +1,6 @@
 ---
 name: refine
-description: Walks through the open questions in test-cases/<STORY-KEY>/cases.json together with the tester, one at a time - grouping questions shared by several stories, recommending an answer, applying each answer to the affected cases, and recording it under decisions. Offline, only edits cases.json. Use after prepare, when /status lists open questions, or when asked to refine, resolve, or go through the open questions of a story or the current test session.
+description: Walks through the open questions in test-cases/<STORY-KEY>/cases.json together with the tester, one at a time - grouping questions shared by several stories, recommending an answer, applying each answer to the affected cases, and recording it under decisions. Offline, only edits cases.json. Use after prepare, when /status lists open questions, or when asked to refine, resolve, or go through the open questions of a story or every story in the list.
 argument-hint: "[STORY-KEY...]"
 ---
 
@@ -14,10 +14,12 @@ chats follow it.
 
 It reads `test-cases/<KEY>/source.md`, `test-cases/context.md`, and
 `test-cases/<KEY>/cases.json`, and only writes `cases.json`. It calls no MCP
-server: it never writes to Jira or the sheet.
+server: it never writes to Jira or the sheet. Without a sheet
+(no `sheet`, or `"sheet": null`, in `config.json`), leave out what is said below about
+rows and cell values, and drop a question that is only about the sheet.
 
 **Which stories**: the keys given as arguments. With none, every story in
-`session.stories` from `test-cases/config.json`. Stories without a
+`stories` from `test-cases/config.json`. Stories without a
 `cases.json` are skipped: name them, and suggest `/prepare`.
 
 ## Steps

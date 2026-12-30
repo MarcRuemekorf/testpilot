@@ -1,14 +1,14 @@
 ---
 name: collect
-description: Starts a test session on a topic for the tester recorded at setup, and collects its raw inputs - Jira stories (description, acceptance criteria, status, links) from the local Atlassian MCP server and test-case rows from a Google Sheet - saving them verbatim to test-cases/<STORY-KEY>/source.md and the session to test-cases/config.json. The scope is dynamic - any mix of story keys, JQL, and topic. Use when asked to collect, fetch, or gather test cases or acceptance criteria, for stories or a topic, or as the first step before prepare.
-argument-hint: "[STORY-KEY...] [jql:\"...\"] [topic:<topic>] [sheet-url]"
+description: Collects the raw inputs of the stories to test - Jira stories (description, acceptance criteria, status, links) from the local Atlassian MCP server and, when a sheet is linked, their test-case rows from a Google Sheet - saving them verbatim to test-cases/<STORY-KEY>/source.md and the list of stories to test-cases/config.json. Takes story keys, Jira links or JQL; without arguments it refreshes the stories already in the list. Use when asked to collect, add, import, fetch, or gather stories, test cases or acceptance criteria, or as the first step before prepare.
+argument-hint: "[STORY-KEY or Jira link...] [jql:\"...\"]"
 ---
 
 # Collect test cases
 
 First stage of the TestPilot pipeline:
 
-1. **collect** (this skill) → session in `test-cases/config.json`, and `test-cases/<KEY>/source.md` per story
+1. **collect** (this skill) → the list of stories in `test-cases/config.json`, and `test-cases/<KEY>/source.md` per story
 2. prepare → `test-cases/<KEY>/cases.json`
 3. test → `tests/<key>.e2e.ts`, `test-cases/<KEY>/results.json`
 4. report → Jira comment or Bug, logged in `test-cases/<KEY>/report.md`
@@ -37,124 +37,104 @@ This skill only **reads** from Jira and Google Sheets. It never writes to either
   connector's write tools (`append_values`, `update_values`, `batch_clear_values`,
   `update_spreadsheet`, ...) from this skill.
 
-## The session: tester and topic
+## Without a sheet
 
-Every collect run starts or extends a **session**: one tester testing one
-topic. The tester and topic are recorded in `test-cases/config.json`, carried
-into every later stage, and shown in the Jira report ("Tested by ... · Topic
-..."). A session can't start without both.
+No `sheet` in `config.json`, or `"sheet": null`, means no sheet is linked:
+that is a complete setup, so don't ask for a sheet or run setup for it.
+Load no Sheets tools, and skip everything below about rows, tabs, columns,
+context tabs, the tester's name on a row, and the check of the Jira
+assignee against the sheet's testers. In `source.md`, write
+`- Sheet: none linked`, and leave out "Sheet rows" and "Context". The
+report back has no rows and no sheet to-dos.
 
-- **Tester**: always `tester` in `config.json`, recorded once by setup.
-  Collect doesn't take a tester as input. When a run asks for another
-  tester, say that the tester is set at setup, and offer to run setup
-  again to change it. The tester doesn't select rows: the topic does.
-- **Topic**: what is being tested, such as a feature area ("Checkout"), a
-  release, or an epic. Take it from `topic:` or the request. If only story
-  keys were given, propose one from their shared epic, component, or summary,
-  and confirm it with the user.
+## The list of stories
 
-If `config.json` already holds a session with a different topic, or a
-tester that no longer matches `tester`,
-ask whether to **start a new session** (it replaces the session block; story
-folders stay) or **add** these stories to the current one.
+`stories` in `config.json` holds the keys this checkout tests. The later
+stages work on all of them when they get no keys. Collect adds the stories
+it collected; nothing is replaced. The tester takes a story out by
+archiving it in the TestPilot UI.
 
-## Scope: what to collect
+- **Tester**: always `tester` in `config.json`, recorded by setup. Collect
+  doesn't take a tester as input: to change it, run setup again.
+- **An older `config.json`** has a `session` block instead. Move its
+  `stories` to the top-level `stories`, and drop the rest of the block.
 
-The scope is any mix of the inputs below, given as arguments or in plain
-language ("everything for checkout"):
+## Which stories
 
 | Input | Selects |
 | --- | --- |
-| Story keys (`SHOP-123`) | Those stories |
-| `jql:"..."` | The issues the query returns |
-| `topic:<topic>` | Sheet rows whose topic column matches, or the sheet tab named after the topic (see `topicSource` below) |
-| A sheet URL | Which sheet to read. Else `sheet` in `config.json`, else ask. The spreadsheet id is the segment after `/d/`, and `#gid=` names the tab. |
+| Story keys (`SHOP-123`) or Jira links | Those tickets |
+| `jql:"..."` | The tickets the query returns |
+| Nothing | A **refresh**: the stories already in `stories`, plus the sheet import when it's on (below) |
 
-How the scope resolves:
-
-- **The topic selects, the tester never does.** `topic:Checkout` means
-  every Checkout row, whoever's name is in its tester column. The topic
-  filters the sheet, not Jira.
-- **Check the tester's name on the selected rows.** For each row, compare
-  its tester column with `tester`. A name among several (`Olivier & Marc`)
-  counts as a match. Collect never writes the name itself, and never maps
-  the tester onto a Jira field such as assignee. If the sheet has no
-  tester column, skip this check and say so.
-  - **Empty**: the row is collected. List it in the scope summary and tell
-    the tester to put their name in the tester column of that row (tab
-    and row number).
-  - **Someone else's name**: the row is never collected, whatever the
-    request, including explicit story keys. Warn, naming each row (tab,
-    row number, key) and who it is assigned to, and give the follow-up:
-    to take it over, agree it with that tester and change the name in the
-    sheet, then run collect again. The sheet decides who tests a row, so
-    collect offers no way around it. (The TestPilot UI's Collect button on a
-    story's page writes the tester's name in that one Tester cell after the
-    tester confirms; this skill never does.)
-- **Archived stories**: a story with a folder in `test-cases/.archive/`
-  was archived by the tester in the TestPilot UI. Leave it out of a topic
-  collect or sync and name it. Collect it only when its key is given, and
-  then ask the tester to restore it in the UI first, so its earlier work
+- A link must be on `jira.site`. A link to another site belongs to another
+  company: say so and leave it out.
+- Asked in other words ("everything for checkout"), search Jira with a
+  query that fits, and show the query and what it finds. Never add stories
+  from a search the user hasn't seen.
+- **Confirm a search before collecting**: show each story with its summary,
+  status, and number of sheet rows. With more than ten stories, ask first
+  whether it is meant to be that wide. Keys and links the user gave need no
+  confirmation, and neither does a refresh.
+- **A key is collected as itself**, with its own description, acceptance
+  criteria and rows, also when it's a sub-task or a bug. Name the parent
+  story in `source.md` as context only (on the Epic line, as "Parent: <key>
+  <summary> (<status>)"). When a sub-task has no acceptance criteria of its
+  own, say so and suggest adding its parent.
+- **Archived stories** (a folder in `test-cases/.archive/`) stay out of a
+  search, a refresh and the sheet import: name them. When the key of one is
+  given, ask the tester to restore it in the UI first, so its earlier work
   comes back instead of a fresh folder.
-- **Check the Jira assignee too.** A story (or, for a sub-task row, the
-  sub-task) assigned in Jira to **another tester** is left out like a row
-  with someone else's name, even when its sheet row is empty. The testers
-  are the values of the sheet's tester dropdown (or the distinct names in
-  its tester columns); compare the assignee's display name with them by
-  first name, case-insensitively. An assignee who isn't a tester (a
-  developer) doesn't count. List these in the warning with the assignee.
-- **The stories come from the selected rows**: the distinct values in their
-  story-key column, plus any keys or JQL results given explicitly. For an
-  explicit key, also take its rows that pass the topic filter. When the
-  tester imports specific keys into the current session (the TestPilot UI's
-  Import), take every row of those keys whatever its topic: the tester
-  named the ticket. The tester check above still applies to those rows.
-- **When topic matches no sheet rows** (no topic column or tab, or no
-  matches), offer a Jira search instead, such as
-  `labels = "<topic>" OR component = "<topic>" OR "Epic Link" = <key>`,
-  adapted to the site's fields. Run it only after the user agrees, and
-  collect its stories without sheet rows.
-- **Matching**: compare topic, tester names, and story keys case-insensitively
-  with whitespace trimmed. When nothing matches exactly but near values
-  exist (`checkout` / `Checkout flow`), show them and ask.
-  Never widen the match on your own.
-- **Confirm before collecting.** Show the resolved scope: tester, topic,
-  each story with its summary, status, and number of matched rows, plus any
-  matched rows without a story key, the rows missing the tester's name,
-  and the warning for rows left out because they are assigned to someone
-  else. Collect after the user agrees. With more
-  than ten stories, ask first whether the scope is meant to be that wide.
 
-Sub-tasks: a sub-task that has its own sheet row (the row's key is the
-sub-task's key) is the ticket the sheet tracks: collect it as itself, with
-its own description, acceptance criteria and row, and name the parent
-story in `source.md` as context only (on the Epic line, as "Parent:
-<key> <summary> (<status>)"). Other sub-task rows of that parent are not
-part of it. When a key points at a sub-task or another non-story issue
-without its own row, use its parent story instead and say so.
+With a sheet, also:
+
+- **Take every row whose story key is the ticket's**, whatever tab it is in.
+  Compare keys and names case-insensitively, with whitespace trimmed.
+- **Check the tester's name on those rows.** Compare each row's tester
+  column with `tester`. A name among several (`Olivier & Marc`) counts as a
+  match. Collect never writes the name, and never maps the tester onto a
+  Jira field such as assignee. If the sheet has no tester column, skip this
+  check and say so.
+  - **Empty**: the row is collected. Tell the tester to put their name in
+    the tester column of that row (tab and row number).
+  - **Someone else's name**: the row is never collected, whatever the
+    request. Warn, naming the row (tab, row number, key) and who it is
+    assigned to, and give the follow-up: agree it with that tester, change
+    the name in the sheet, then collect again. The sheet decides who tests
+    a row, so collect offers no way around it. (The TestPilot UI's Collect
+    button on a story's page writes the tester's name in that one Tester
+    cell after the tester confirms; this skill never does.)
+- **Check the Jira assignee too.** A ticket assigned in Jira to **another
+  tester** is left out like a row with someone else's name, even when its
+  sheet row is empty. The testers are the values of the sheet's tester
+  dropdown (or the distinct names in its tester columns); compare the
+  assignee's display name with them by first name, case-insensitively. An
+  assignee who isn't a tester (a developer) doesn't count.
+- **The sheet import**: `sheetImport` in `config.json` is `null` (off) or
+  `{ "status": "<Jira status>" }`. When it's on, a refresh also adds the
+  tickets whose row holds the tester's name and whose Jira status is that
+  one. When that would add more than ten, add none, list them, and ask
+  which ones to add.
 
 ## Steps
 
-1. **Load the context.** Read `test-cases/config.json` (the sheet, the
-   column mapping, the instruction ranges, and the current session) and
-   `test-cases/context.md`. If either is missing, the pipeline isn't set up
-   for this sheet yet: follow the setup skill (`.claude/skills/setup/SKILL.md`)
-   first, then continue here. If a sheet URL was given that differs from
-   `config.json`, that is a new sheet: run setup for it too.
-   - If `tester` is missing, run setup's tester step first and save it,
-     then continue.
-   - If `jira.cloudId` is `null` (the site is pending), stop. Tell the user
-     to sign in to `jira.server` with `/mcp` and run `/setup` again to
-     verify the site. Never collect against an unverified site.
-2. **Establish the session**: tester and topic, as above.
-3. **Resolve the scope** and confirm it, as above. Read every row of the
-   relevant tabs once, keeping each row's 1-based sheet row number and its
-   tab, then filter locally rather than reading tab by tab per story.
+1. **Load the context.** Read `test-cases/config.json` (the Jira site, the
+   tester, the list of stories, and the sheet's column mapping) and
+   `test-cases/context.md`. If either is missing, or there is no `tester`,
+   the pipeline isn't set up yet: follow the setup skill
+   (`.claude/skills/setup/SKILL.md`) first, then continue here.
+   - If `jira.cloudId` is missing or `null` (the site is pending), stop.
+     Tell the user to sign in to `jira.server` with `/mcp` and run `/setup`
+     again to verify the site. Never collect against an unverified site.
+2. **Resolve the stories**, as above.
+3. **Read their rows.** Read every row of the test-case tabs once, keeping
+   each row's 1-based sheet row number and its tab, then filter locally
+   rather than reading tab by tab per story.
    - Each tab has its own column mapping (`sheet.tabs[].columns`). Use the
      mapping of the tab a row comes from.
    - Leave out rows that `skip` marks as not to test, and rows the
      context's ground rules exclude (such as tickets on hold). List them
-     in the scope summary as skipped, with the reason.
+     as skipped, with the reason.
    - With `rowModel: "ticket"`, each row is a story: the row's key is the
      story, and its cases come from the story's acceptance criteria in
      prepare.
@@ -175,56 +155,44 @@ without its own row, use its parent story instead and say so.
      find none, say so explicitly. Do not invent them here.
 5. **Write `test-cases/<KEY>/source.md`** for each story, overwriting any
    previous one (format below). When `sheet.contextTabs` exist, read each
-   context tab once and add the entry matching the story's topic (for
-   example its session charter) under "Context", verbatim. A context tab
+   context tab once and add the entry that matches the topic of the
+   story's own row (its `topic` column, for example a charter) under
+   "Context", verbatim. A row without a topic gets no entry. A context tab
    with `matchBy: "storyKey"` is matched on the story's key in its
    `keyColumn` instead (for example a team's status list), with its header
    in `headerRow`; add the matching row, or nothing when the key isn't
    there. Context tabs are never written. Copy everything verbatim: no summarizing,
    rewording, or fixing of typos. The prepare stage interprets. This stage
    records.
-6. **Save the session** to `test-cases/config.json`.
-7. **Report back** in a few lines: tester, topic, and per story its status,
-   the number of ACs (and where they came from), and the number of rows.
-   Repeat the sheet to-dos: rows still missing the tester's name, and
-   the rows left out because they are assigned to someone else, with the
-   follow-up to take one over. Also list anything missing or odd: no ACs, no rows, rows without a story
-   key, rows that reference ACs that don't exist, or a story already Done.
-   Then suggest `/prepare`, which with no argument prepares every story in
-   the session.
+6. **Save the list**: add the collected keys to `stories` in
+   `test-cases/config.json`, and leave everything else in it as it is. A
+   story that couldn't be collected is not added.
+7. **Report back** in a few lines: per story its status, the number of ACs
+   (and where they came from), and the number of rows. Repeat the sheet
+   to-dos: rows still missing the tester's name, and the rows left out
+   because they are assigned to someone else, with the follow-up to take
+   one over. Also list anything missing or odd: no ACs, no rows, rows that
+   reference ACs that don't exist, or a story already Done. Then suggest
+   `/prepare`, which with no argument prepares every story in the list.
 
 ## `test-cases/config.json`
 
-Setup writes `jira`, `tester`, `sheet` (with per-tab `columns`), and
-`instructions` (see the setup skill). This skill reads them and only writes
-the `session` block, copying `tester` into it so later stages read it from
-the session:
+Setup writes everything except `stories` (see the setup skill). This skill
+reads it all and only writes `stories`:
 
 ```json
 {
   "jira": { "...": "from setup" },
   "tester": "Anna",
-  "sheet": { "...": "from setup" },
+  "sheet": null,
+  "sheetImport": null,
   "instructions": { "...": "from setup" },
-  "session": {
-    "tester": "Anna",
-    "topic": "Checkout",
-    "scope": { "stories": [], "jql": null, "topic": "Checkout" },
-    "stories": ["SHOP-123", "SHOP-130"],
-    "startedAt": "<ISO timestamp>",
-    "updatedAt": "<ISO timestamp>"
-  }
+  "stories": ["SHOP-123", "SHOP-130"]
 }
 ```
 
-- `sheet.topicSource`: `"column"` (the `topic` column), `"tab"` (one tab
-  per topic, matched by tab name against `sheet.tabs`), or `null` (topic
-  doesn't filter the sheet).
-- `session.scope` records what was asked for. `session.stories` records
-  what it resolved to. Later stages use `session.stories` when they get no
-  story keys.
-- This file is git-ignored with the rest of `test-cases/`. It holds the
-  tester's name and the sheet id, so keep it out of the public repo.
+This file is git-ignored with the rest of `test-cases/`. It holds the
+tester's name and the sheet id, so keep it out of the public repo.
 
 ## `source.md` format
 
@@ -234,9 +202,9 @@ the session:
 - URL: <url>
 - Type: <issue type> · Status: <status> (category: <To Do|In Progress|Done>)
 - Project: <project key> · Epic: <key or none> · Components: <...> · Labels: <...> · Fix versions: <...>
-- Session: tester <tester> · topic <topic>
+- Tester: <tester>
 - Collected: <ISO timestamp>
-- Sheet: <url>, tab "<tab>", rows <n, m, ...> (filters: <topic filter applied, or none>; tester name missing on rows <...>, or none)
+- Sheet: <url>, tab "<tab>", rows <n, m, ...> (tester name missing on rows <...>, or none)
 
 ## Description
 

@@ -1,18 +1,19 @@
 ---
 name: setup
-description: Records the testing context once - which Google Sheet and tabs hold the test cases, the column mapping, the tester, and the sheet's own instructions for recording results (result states, which cells to fill, formats, colours, defect references) - and turns them into confirmed rules in test-cases/context.md that collect, prepare, test, and report follow. Use when setting up the pipeline for a sheet, when pointing it at instruction or test-case tabs, or when the sheet's recording instructions have changed.
-argument-hint: "[sheet-url] [instruction tab or range...]"
+description: Records the testing context once - which Google Sheet and tabs hold the test cases, the column mapping, the tester, and the sheet's own instructions for recording results (result states, which cells to fill, formats, colours, defect references) - and turns them into confirmed rules in test-cases/context.md that collect, prepare, test, and report follow. The sheet is optional. Use when setting up the pipeline, with or without a sheet, when pointing it at instruction or test-case tabs, or when the sheet's recording instructions have changed.
+argument-hint: "[sheet-url | no-sheet] [instruction tab or range...]"
 ---
 
 # Set up the testing context
 
-Run this once per sheet. It records everything the pipeline needs to know
-about the sheet and who tests, so the other stages only need a story and
-a topic:
+Run this once per sheet, or once without one (see "Without a sheet"). It
+records everything the pipeline needs to know
+about Jira, the sheet and who tests, so the other stages only need a
+story:
 
-- `test-cases/config.json`: where things are (the Jira site and its MCP
-  server, the sheet, its tabs, the column mapping, the instruction ranges)
-  and the tester
+- `test-cases/config.json`: where things are (the Jira site, its MCP
+  server and the lanes tested tickets go to, the sheet, its tabs, the
+  column mapping, the instruction ranges) and the tester
 - `test-cases/context.md`: the confirmed rules for recording results
 
 Both are git-ignored with the rest of `test-cases/`.
@@ -43,7 +44,9 @@ The claude.ai Google Sheets connector. If its tools are deferred, load
 1. **Load what exists**: `test-cases/config.json` and `context.md`. If
    they exist, this is an **update**: show
    what changes compared to the current rules, rather than starting over.
-2. **The sheet**: a URL argument, else `sheet` in `config.json`, else ask.
+2. **The sheet**: a URL argument, else `sheet` in `config.json`, else ask,
+   and say that the sheet is optional. With `no-sheet`, no sheet in
+   `config.json`, or a user who has none, follow "Without a sheet" below.
    List its tabs with their ids.
 3. **The Jira site this sheet belongs to.** Each company's Jira has its own
    local MCP server, named `atlassian-<company>` (`claude mcp list` shows
@@ -59,6 +62,12 @@ The claude.ai Google Sheets connector. If its tools are deferred, load
    - No server for this company: stop and give the user the command to add
      one: `claude mcp add --scope local --transport http atlassian-<company> https://mcp.atlassian.com/v2/mcp`.
      Then they sign in with `/mcp` in a new session.
+
+   Then the **lanes**: the Jira statuses a tester moves a ticket to by
+   hand after its report, one for passed tickets and one for failed or
+   blocked ones. List the site's statuses, propose "Next version" and "More
+   Work Required" when they exist, and record the choice in `jira.lanes`.
+   `context.md` names the same two.
 
    Never use the `claude_ai_Atlassian` connector or another company's
    server for this sheet. The point of recording the site is that findings
@@ -76,15 +85,15 @@ The claude.ai Google Sheets connector. If its tools are deferred, load
      even inside an instruction tab. Report re-reads these ranges before
      every run to check the rules are current, and day-to-day noise would
      make every run look changed. Narrow the ranges to the instruction columns.
-   - **Context tabs**: tabs that describe how to test per topic or session
+   - **Context tabs**: tabs that describe how to test per topic
      (charters, test-data lists). Record them in `sheet.contextTabs` with
      the column that links them to a row's topic. Watch their instruction
      columns too. Prepare and test use the matching entry.
 5. **The column mapping**, per test-case tab, since tabs can have
    different headers. From each tab's header row, propose which column is
    the story key, case id, title, preconditions, steps, expected result,
-   priority, test data, tester, and topic, and whether topic comes from a
-   column or from tab names. Add the **result columns** the instructions
+   priority, test data, tester, and topic (only used to find a row's entry
+   in a context tab). Add the **result columns** the instructions
    name (state, date, tester, notes, defect reference, environment, and so
    on). Also record:
    - `rowModel`: `"case"` when a row is one test case, `"ticket"` when a
@@ -95,9 +104,9 @@ The claude.ai Google Sheets connector. If its tools are deferred, load
      that mirrors Jira status.
 6. **The tester**: who runs the pipeline from this checkout. The config is
    git-ignored, so each tester has their own setup, and collect takes the
-   tester from here instead of asking every session. Ask for the name, and
+   tester from here instead of asking every time. Ask for the name, and
    offer the distinct values of the tabs' tester columns, so it matches
-   the sheet exactly: collect checks it on the topic's rows, and report
+   the sheet exactly: collect checks it on a story's rows, and report
    writes it in the tester result column and credits it in Jira. Never infer it from
    the git config, the OS user, or the Jira account. To switch tester,
    run setup again.
@@ -134,11 +143,73 @@ The claude.ai Google Sheets connector. If its tools are deferred, load
    files only after the user agrees.
 9. **Save**:
    - `config.json`: `jira`, `tester`, `sheet` (with per-tab `columns`),
-     and `instructions` (shape below). Keep an existing `session` block as it
-     is.
+     and `instructions` (shape below). Keep `stories` and `sheetImport` as
+     they are.
    - `context.md`: the confirmed rules, with `(proposed)` markers removed
      from the rules the user accepted.
 10. Suggest `/collect` next.
+
+## Without a sheet
+
+A team without a test sheet can use the pipeline too: stories come from
+Jira, cases from their acceptance criteria, results stay in
+`test-cases/<KEY>/results.json`, and findings go to Jira. Then:
+
+- Load no Sheets tools, and skip steps 4 and 5.
+- Step 3: ask which company they test for.
+- Step 6: ask for the tester's name as the Jira reports should credit it.
+- Step 7: write `context.md` from `default-context.md` next to this file
+  (the TestPilot UI uses it too), with the time, and the two lanes from
+  `jira.lanes` for `<passed>` and `<failed>`. In chat, show it at step 8
+  like any other rules. Keep the state names: the TestPilot UI and
+  `scripts/results.mjs` use them.
+- Step 9: save `"sheet": null` and `"instructions": { "ranges": [], "confirmedAt": "<ISO>" }`.
+- To link a sheet later, run `/setup <sheet-url>`, or use Connect a sheet in
+  the UI. Stories collected before then have no sheet row until they are
+  collected again.
+
+There is no `## Jira` section, so report uses its default routing: only
+app defects are posted. Add the section when the user wants something
+else, such as a comment on every pass.
+
+## From the UI
+
+The TestPilot UI (`#/setup`) connects Jira and records the tester and the
+lanes itself, without this skill. It runs this skill headless only to
+**draft a sheet** for a setup that has none yet (Connect a sheet). The
+tester reviews the draft there, and the UI saves `config.json` and
+`context.md` from it. In such a run (the system prompt says so):
+
+- Do steps 1, 2, 4, 5 and 7, and skip the others: Jira is already set up.
+  Write the draft to `test-cases/.setup.next.json` and no other file.
+- Ask nothing. A question you can't settle goes in `openQuestions`, in the
+  format of `../refine/question-format.md`. The tester is no question: the
+  review has a field for it.
+- Step 4: with no instruction tabs named, find the tabs that explain how to
+  record results, and put what you read in `instructions.ranges`.
+
+```json
+{
+  "config": {
+    "sheet": { "headerRow": 1, "rowModel": "case", "tabs": [], "contextTabs": [] },
+    "instructions": { "ranges": ["'How to test'!A1:F60"] }
+  },
+  "contextMd": "<the whole context.md, format below>",
+  "testers": ["Anna"],
+  "headers": { "Test cases": ["Story", "ID", "Title"] },
+  "openQuestions": [],
+  "notes": "<anything odd the tester should know, or empty>"
+}
+```
+
+- `config.sheet`: as in `config.json` below, without the id and url. Leave
+  out the tester; the UI adds what the tester chooses.
+- `testers`: the distinct names in the tabs' tester columns.
+- `headers`: per test-case tab (its exact title), every header of its header
+  row, exactly as in the sheet. Every mapped column must be one of them, or `null`.
+- `contextMd`: put `(proposed)` in plain text after every rule the sheet
+  doesn't state. The UI shows it as a tag, and removes it on saving. Each
+  `## ` section gets its own comment field, so keep one subject per section.
 
 ## `config.json` additions
 
@@ -147,14 +218,14 @@ The claude.ai Google Sheets connector. If its tools are deferred, load
   "jira": {
     "server": "atlassian-<company>",
     "site": "https://<company>.atlassian.net",
-    "cloudId": "<from getAccessibleAtlassianResources>"
+    "cloudId": "<from getAccessibleAtlassianResources>",
+    "lanes": { "passed": "Next version", "failed": "More Work Required" }
   },
   "tester": "Anna",
   "sheet": {
     "spreadsheetId": "<id>",
     "url": "<full url>",
     "headerRow": 1,
-    "topicSource": "column",
     "rowModel": "case",
     "tabs": [
       {
@@ -182,9 +253,15 @@ The claude.ai Google Sheets connector. If its tools are deferred, load
   "instructions": {
     "ranges": ["'How to test'!A1:F60", "'Charters'!A1:H30"],
     "confirmedAt": "<ISO timestamp>"
-  }
+  },
+  "sheetImport": null,
+  "stories": []
 }
 ```
+
+`stories` is the list `/collect` fills. `sheetImport` is `null`, or
+`{ "status": "<Jira status>" }` to let a sync add the tester's rows whose
+ticket has that status.
 
 Map a column to `null` when the sheet doesn't have it. Keep header names
 exactly as they appear in the sheet.

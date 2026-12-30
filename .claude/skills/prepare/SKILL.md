@@ -1,6 +1,6 @@
 ---
 name: prepare
-description: Turns the raw Jira story and Google Sheet rows collected in test-cases/<STORY-KEY>/source.md into a reviewed, structured test plan at test-cases/<STORY-KEY>/cases.json - each case traced to its acceptance criteria and sheet row, with steps, expected results, test data, and whether it can be automated with e2e. Use after collect, or when asked to prepare, normalize, or review test cases for a story or the current test session.
+description: Turns the raw Jira story and Google Sheet rows collected in test-cases/<STORY-KEY>/source.md into a reviewed, structured test plan at test-cases/<STORY-KEY>/cases.json - each case traced to its acceptance criteria and sheet row, with steps, expected results, test data, and whether it can be automated with e2e. Use after collect, or when asked to prepare, normalize, or review test cases for a story or every story in the list.
 argument-hint: "[STORY-KEY...]"
 ---
 
@@ -12,13 +12,20 @@ It works offline from those files and calls no MCP server. If `source.md` is
 missing, or older than the user expects, run collect first.
 
 **Which stories**: the keys given as arguments. With none, use every story
-in `session.stories` from `test-cases/config.json`, and name the session's
-tester and topic before starting. With no keys and no session, ask. Prepare
+in `stories` from `test-cases/config.json`, and name them before starting.
+With no keys and an empty list, ask. Prepare
 the stories one at a time, with one review per story, unless the user asks
 to review them together.
 
 The Jira acceptance criteria say **what** must hold. The sheet rows say **how**
 QA wants it checked. Both feed the plan.
+
+**Without a sheet** (no `sheet`, or `"sheet": null`, in `test-cases/config.json`), a story
+has no rows. Skip step 2; every case comes from the acceptance criteria
+(`origin: "ac-derived"`) with `sheetTab` and `sheetRow` `null`, and
+`sources.sheet` is `null`. With no acceptance criteria, do as for ticket
+rows below: propose cases from the summary, and ask. Set `priority` from
+the story's Jira priority and how much the criterion matters.
 
 ## Steps
 
@@ -26,7 +33,7 @@ QA wants it checked. Both feed the plan.
    vocabulary: priority scale, state names, instructions on writing cases),
    and, if it exists, the current `cases.json`. Where `context.md` says how
    the sheet defines something, follow it over the defaults below.
-   - The "Context" section of `source.md` (such as the session charter)
+   - The "Context" section of `source.md` (such as a charter)
      supplies preconditions, test data, variants to walk, and checks. Use
      it to fill those fields. Where it disagrees with the acceptance
      criteria, follow `context.md` (typically: the ticket's acceptance
@@ -78,7 +85,7 @@ QA wants it checked. Both feed the plan.
    case ids) and the open questions. Let the user adjust, then write
    `cases.json`. If a previous `cases.json` exists, show what changed.
 7. Suggest `/refine` next when open questions remain, otherwise `/test`.
-   With no argument, both work on every story in the session.
+   With no argument, both work on every story in the list.
 
 ## Rules
 
@@ -91,9 +98,9 @@ QA wants it checked. Both feed the plan.
 - On a re-run, keep the existing `decisions` and follow them. Don't ask a
   decided question again unless the new `source.md` changes its premise;
   then move it back to `openQuestions` and say why.
-- `session` is copied from the `Session:` line of `source.md`, which
-  records who collected the story and under which topic. Don't take it from
-  the current `config.json`, which may since belong to another session.
+- `tester` is copied from the `Tester:` line of `source.md` (in an older
+  file, the tester on its `Session:` line), which records who collected the
+  story. Don't take it from `config.json`, which may have changed since.
 - `acceptanceCriteria` is copied verbatim from `source.md`. The report stage
   uses it to decide whether a failure is in the story's scope.
 
@@ -110,7 +117,7 @@ QA wants it checked. Both feed the plan.
     "statusCategory": "In Progress",
     "acceptanceCriteria": [{ "id": "AC1", "text": "verbatim" }]
   },
-  "session": { "tester": "Anna de Vries", "topic": "Checkout" },
+  "tester": "Anna de Vries",
   "sources": {
     "sourceFile": "test-cases/SHOP-123/source.md",
     "collectedAt": "<ISO timestamp from source.md>",

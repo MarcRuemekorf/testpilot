@@ -1,6 +1,6 @@
 ---
 name: test
-description: Writes e2e tests for the automatable cases in test-cases/<STORY-KEY>/cases.json, runs them with the e2e CLI, separates real app defects from test-authoring mistakes and environment problems, and records per-case results in test-cases/<STORY-KEY>/results.json. Use after prepare, or when asked to create, run, or rerun the e2e tests for a Jira story or the current test session.
+description: Writes e2e tests for the automatable cases in test-cases/<STORY-KEY>/cases.json, runs them with the e2e CLI, separates real app defects from test-authoring mistakes and environment problems, and records per-case results in test-cases/<STORY-KEY>/results.json. Use after prepare, or when asked to create, run, or rerun the e2e tests for a Jira story or every story in the list.
 argument-hint: "[STORY-KEY...] [--rerun-failed]"
 ---
 
@@ -9,9 +9,9 @@ argument-hint: "[STORY-KEY...] [--rerun-failed]"
 Third stage of the TestPilot pipeline (collect → prepare → **test** → report).
 
 **Which stories**: the keys given as arguments. With none, use every story
-in `session.stories` from `test-cases/config.json` that has a `cases.json`.
-Name the session's tester and topic, and list any session story without a
-`cases.json` (it needs `/prepare` first). With no keys and no session, ask.
+in `stories` from `test-cases/config.json` that has a `cases.json`. Name
+them, and list any story without a `cases.json` (it needs `/prepare`
+first). With no keys and an empty list, ask.
 
 **Read the QA environment notes** in `qa-environment.md` next to this file:
 access (Cloudflare, invitation gate), the cookie banner, sign-in, URLs,
@@ -61,10 +61,8 @@ Jira cases.
 
 - One file per story: `tests/<key-lowercase>.e2e.ts` (for example
   `tests/shop-123.e2e.ts`).
-- One top-level `describe('<KEY> <story summary>', { tags: ['<KEY>', 'topic-<topic slug>'] }, ...)`.
-  The topic slug is the session topic from `cases.json`, lowercased, with
-  spaces as hyphens (`topic-checkout-flow`). Tags can't contain commas, so
-  drop them. `npx e2e run --tag topic-<slug>` then runs a whole topic.
+- One top-level `describe('<KEY> <story summary>', { tags: ['<KEY>'] }, ...)`.
+  `npx e2e run --tag <KEY>` then runs one story.
 - One `test` per case where `automation` is `"e2e"`. The title **starts
   with the case id**: `'<case id>: <case title>'`. The results mapping
   below depends on this prefix, so never change it.
@@ -184,7 +182,7 @@ and `summary` like a run case.
 ```json
 {
   "story": { "key": "SHOP-123", "url": "...", "statusCategory": "In Progress" },
-  "session": { "tester": "Anna de Vries", "topic": "Checkout" },
+  "tester": "Anna de Vries",
   "runAt": "<ISO timestamp>",
   "command": "npx e2e run tests/shop-123.e2e.ts",
   "environment": { "appUrl": "https://staging.example.com", "e2eVersion": "0.25.0", "browser": "chromium" },
@@ -221,7 +219,7 @@ and `summary` like a run case.
 `environment` failures produces no `results.json` until the environment is
 fixed, except when the user chooses to record them as blocked (below).
 
-`session` is copied from `cases.json`.
+`tester` is copied from `cases.json` (in an older file: `session.tester`).
 
 For every `app-defect`, also record `breaksAcceptance`: `true` when the
 behaviour contradicts an acceptance criterion, `false` for a smaller issue
@@ -239,11 +237,15 @@ whole ticket. Add a top-level
 `row: { "sheetTab", "sheetRow", "sheetState", "basis": [<case ids that decided it>] }`,
 combining the cases as `context.md` says (for example "the worst result
 counts"). When no case of the ticket was automated, set `row` to `null`,
-which leaves the row unchanged. When manual cases have no result yet (no
+which leaves the row unchanged. Without a sheet (`"sheet": null` in
+`config.json`), do the same for every story, with `sheetTab` and `sheetRow`
+`null`: `sheetState` then holds the state from `context.md`, and `row` is
+the story's combined result, which the UI and status read. When manual cases have no result yet (no
 `manual` field), still combine the cases that do have one, and add
 `"pending": [<ids of the cases without a result>]` to `row`: the UI shows
 it as the result so far, and report records nothing while `pending` isn't
-empty (when `context.md` requires every case to have a result). A
+empty (when `context.md` requires every case to have a result), unless
+the tester chose to report a failed story early (see the report skill). A
 `test-defect` never remains in the final results, because it gets fixed and
 rerun. If an outcome has no mapping, stop and ask, then suggest adding the
 mapping with `/setup`.
@@ -260,4 +262,4 @@ developer proof, conflicts between proof and run, and new attachments in
 Jira since the last fetch. List each app defect with its
 case id and a one-line actual-versus-expected. If there are app defects,
 suggest `/report`, which with no argument reports every story in the
-session.
+list.

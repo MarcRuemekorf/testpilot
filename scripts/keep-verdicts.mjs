@@ -20,7 +20,9 @@ const results = readJson(join(dir, 'results.json'));
 const plan = readJson(join(dir, 'cases.json'));
 if (!before || !results || !plan) { console.log(`Needs .results.before.json, results.json and cases.json in test-cases/${key}`); process.exit(1); }
 
-const { kept, dropped } = keepVerdicts(before, results, plan);
+// "sheet": null in config.json: set up without a sheet.
+const sheetless = readJson(join(ROOT, 'test-cases', 'config.json'))?.sheet === null;
+const { kept, dropped } = keepVerdicts(before, results, plan, sheetless);
 writeFileSync(join(dir, 'results.json'), JSON.stringify(results, null, 2) + '\n');
 rmSync(join(dir, '.results.before.json'));
 console.log(`Verdicts kept: ${kept.join(', ') || 'none'}. No longer applying (the outcome changed): ${dropped.join(', ') || 'none'}.`);
