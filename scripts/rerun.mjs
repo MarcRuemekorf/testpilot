@@ -110,7 +110,7 @@ if (fresh.length) {
 const attempt0 = run.results.flatMap(r => r.attempts ?? []).find(a => a.environment?.browser);
 const results = {
   story: { key, url: plan.story.url, statusCategory: plan.story.statusCategory },
-  session: plan.session,
+  tester: plan.tester ?? plan.session?.tester ?? null,
   runAt: run.startedAt,
   command,
   environment: { appUrl: run.targets?.[0]?.baseOrigin ?? env.APP_URL ?? null, e2eVersion: run.runner?.version ?? null, browser: attempt0 ? `${attempt0.environment.browser} (headless)` : null },
@@ -120,8 +120,10 @@ const results = {
   rerunBy: 'scripts/rerun.mjs',
   cases,
 };
-finishResults(results, plan);
-const verdicts = keepVerdicts(before, results, plan);
+// "sheet": null in config.json: set up without a sheet.
+const sheetless = readJson(join(ROOT, 'test-cases', 'config.json'))?.sheet === null;
+finishResults(results, plan, sheetless);
+const verdicts = keepVerdicts(before, results, plan, sheetless);
 writeFileSync(join(dir, 'results.json'), JSON.stringify(results, null, 2) + '\n');
 rmSync(pendingFile, { force: true });
 const s = results.summary;

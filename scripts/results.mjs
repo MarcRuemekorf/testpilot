@@ -53,7 +53,7 @@ const sameBasis = (was, now) => was.status === now.status && (!['failed', 'flaky
 
 // After a new run: each verdict of the earlier results.json comes back on its case while the run's
 // outcome is the one it was given on. Otherwise the run's own outcome stands. Returns both lists.
-export const keepVerdicts = (before, results, plan) => {
+export const keepVerdicts = (before, results, plan, sheetless = false) => {
   const kept = [], dropped = [];
   for (const prev of before?.cases ?? []) {
     if (!prev.verdict) continue;
@@ -62,7 +62,7 @@ export const keepVerdicts = (before, results, plan) => {
     if (sameBasis(prev.verdict.basis, runBasis(c))) { applyVerdict(c, plan.cases.find(p => p.id === c.id), prev.verdict); kept.push(c.id); }
     else dropped.push(c.id);
   }
-  if (kept.length) finishResults(results, plan);
+  if (kept.length) finishResults(results, plan, sheetless);
   return { kept, dropped };
 };
 
@@ -86,13 +86,14 @@ export const rerunCheck = (plan, results, testText) => {
 // The ticket's row (the worst result of the cases that have one) and the summary, as /test writes
 // them. "pending" lists the manual cases still without a result; nothing is recorded while it isn't
 // empty (context.md). What report added to the row (reportedAs, recordedInSheet, ...) is history of
-// what was posted, so it stays whatever the row's result becomes.
-export const finishResults = (results, plan) => {
+// what was posted, so it stays whatever the row's result becomes. Without a linked sheet (sheetless)
+// the ticket still gets its one combined result, on no tab and no row.
+export const finishResults = (results, plan, sheetless = false) => {
   const before = results.row;
   const withState = results.cases.filter(c => c.sheetState && !['not-automated', 'skipped'].includes(c.status));
   const rank = (st) => { const i = WORST.indexOf(st); return i < 0 ? 1.5 : i; };
   const worst = [...withState].sort((a, b) => rank(a.sheetState) - rank(b.sheetState))[0];
-  const rowCase = plan.cases.find(c => c.sheetRow);
+  const rowCase = sheetless ? { sheetTab: null, sheetRow: null } : plan.cases.find(c => c.sheetRow);
   const pending = plan.cases.filter(c => c.automation !== 'e2e' && !results.cases.find(r => r.id === c.id)?.manual).map(c => c.id);
   results.row = worst && rowCase
     ? { ...(before?.sheetRow === rowCase.sheetRow ? before : {}),

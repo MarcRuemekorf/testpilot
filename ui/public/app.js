@@ -1,13 +1,13 @@
 // The TestPilot UI, laid out as the "QA workspace redesign" canvas: the inbox (left, collapsible to a
 // rail), the work on one ticket (middle) and its context (right). A ticket has four screens:
 // #/KEY the overview with its next step, #/KEY/run the automated run, #/KEY/manual/CASE the manual
-// case runner and #/KEY/report the report review. Actions run the pipeline's skills through the local server.
+// case runner and #/KEY/report the report review. #/setup sets TestPilot up, and #/setup/sheet links a Google Sheet. Actions run the pipeline's skills through the local server.
 const $ = (id) => document.getElementById(id);
 const inboxEl = $('inbox'), detailEl = $('detail'), sideEl = $('side');
 
 let overview = null;
 let story = null;
-// The screen of the selected ticket ('overview', 'run', 'manual', 'report') and, for manual, its case.
+// The screen of the selected ticket ('overview', 'run', 'manual', 'report') and, for manual, its case; or 'setup'.
 let view = 'overview';
 let viewCase = null;
 let sideTab = null;
@@ -26,6 +26,7 @@ const ICONS = {
   alert: '<path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/><path d="M12 9v4"/><path d="M12 17h.01"/>',
   info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v5"/><path d="M12 8h.01"/>',
   tool: '<path d="m4 17 6-6-6-6"/><path d="M12 19h8"/>',
+  plus: '<path d="M12 5v14"/><path d="M5 12h14"/>',
   check: '<path d="M20 6 9 17l-5-5"/>',
   cross: '<path d="M18 6 6 18"/><path d="m6 6 12 12"/>',
   inbox: '<path d="M22 12h-6l-2 3h-4l-2-3H2"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/>',
@@ -93,9 +94,14 @@ const closedInJira = (s) => (s.reported || s.stage === 'skipped' || s.report?.po
 const closedOpen = (s) => CLOSED_LANES.has(jiraStatus(s.key)) && !(s.reported || s.stage === 'skipped' || s.report?.posted) && s.owner?.state !== 'other';
 // The next step of a draft that posts nothing; the draft's nothingToPost says why.
 const NOTHING_TO_POST = 'Nothing to report';
-const MOVE_TO = { Passed: 'Next version', 'Passed with remarks': 'Next version', Failed: 'More Work Required', Blocked: 'More Work Required' };
+// The statuses come from the setup, as this Jira names them.
+const moveTo = (state) => ({ Passed: overview.lanes.passed, 'Passed with remarks': overview.lanes.passed, Failed: overview.lanes.failed, Blocked: overview.lanes.failed })[state];
 const stagePill = (s) => `<span class="stage stage-${esc(s)}"><i aria-hidden="true"></i>${esc(STAGES[s]?.label ?? s)}</span>`;
-const statePill = (s, partial = false) => s ? `<span class="pill ${STATE_CLS[s] ?? ''}${partial ? ' partial' : ''}" ${partial ? 'title="Result of the cases tested so far. The sheet waits until every case has a result."' : ''}>${esc(s)}${partial ? ' so far' : ''}</span>` : '';
+// What a run could have written to: only Jira when no sheet is linked.
+const jiraOrSheet = () => overview.sheetless ? 'Jira' : 'Jira or the sheet';
+const jiraAndSheet = () => overview.sheetless ? 'Jira' : 'Jira and the sheet';
+const notPosted = () => overview.sheetless ? 'posted to Jira' : 'posted to Jira or written to the sheet';
+const statePill = (s, partial = false) => s ? `<span class="pill ${STATE_CLS[s] ?? ''}${partial ? ' partial' : ''}" ${partial ? `title="Result of the cases tested so far. ${overview.sheetless ? 'The report' : 'The sheet'} waits until every case has a result."` : ''}>${esc(s)}${partial ? ' so far' : ''}</span>` : '';
 const isRunning = (key) => overview?.jobs.some(j => j.state === 'running' && (j.keys ?? [j.key]).includes(key));
 const jiraUrl = (key) => overview?.jiraSite ? `${overview.jiraSite}/browse/${key}` : null;
 
@@ -142,15 +148,16 @@ const settingRow = (ic, label, value, aside = '') => `
     ${aside}
   </li>`;
 const renderSettings = () => {
-  const { session, qaAccess: qa } = overview;
+  const { qaAccess: qa, listed } = overview;
+  const ready = !overview.setupMissing.length;
   const host = (url) => { try { return new URL(url).host; } catch { return url; } };
   $('settings-body').innerHTML = `
+    ${overview.setupMissing.length ? `<div class="alert alert-warn settings-setup">${icon('alert')}<div><b>TestPilot isn't set up yet.</b> Missing: ${esc(overview.setupMissing.join(', '))}.
+      <div class="buttons"><a class="button primary" href="#/setup" id="settings-setup">Set up TestPilot</a></div></div></div>` : ''}
     <h3 class="settings-group">Testing</h3>
     <ul class="settings-list">
       ${settingRow('user', 'Tester', esc(overview.tester ?? 'Not set'))}
-      ${settingRow('layers', 'Domain', session
-        ? `${esc(session.topic)} <span class="muted">· ${session.stories.length} stories · started ${esc(fmt(session.startedAt))}</span>`
-        : '<span class="muted">None yet</span>', '<button type="button" id="settings-session" class="small-btn quiet">Change domain</button>')}
+      ${settingRow('layers', 'Stories', `${listed.length} <span class="muted">· a sync collects them again</span>`)}
     </ul>
     ${(() => {
       const done = withJiraOnly(overview.stories).filter(s => placeOf(s).group === 'finished').sort((a, b) => b.key.localeCompare(a.key, undefined, { numeric: true }));
@@ -167,11 +174,10 @@ const renderSettings = () => {
         const aside = st === 'renewing' ? '<span class="pill warn">Renewing</span>' : qa.valid ? '<span class="pill ok">Valid</span>' : '<button type="button" id="settings-renew" class="small-btn">Renew</button>';
         return settingRow('shield', 'QA access', value, aside);
       })()}
-      ${settingRow('ticket', 'Jira', overview.jiraSite ? `<a class="ext" href="${esc(overview.jiraSite)}" target="_blank" rel="noopener">${esc(host(overview.jiraSite))}${icon('external')}</a>` : '<span class="muted">Not set</span>')}
-      ${settingRow('table', 'Google Sheet', overview.sheet ? `<a class="ext" href="${esc(overview.sheet)}" target="_blank" rel="noopener">Open the test plan${icon('external')}</a>` : '<span class="muted">Not set</span>')}
-    </ul>
-    <p class="settings-note">${icon('info')}<span>To switch tester, run <code>/setup</code> in Claude Code.</span></p>`;
-  $('settings-session').onclick = () => { settings.close(); openSession('form'); };
+      ${settingRow('ticket', 'Jira', overview.jiraSite ? `<a class="ext" href="${esc(overview.jiraSite)}" target="_blank" rel="noopener">${esc(host(overview.jiraSite))}${icon('external')}</a>` : '<span class="muted">Not set</span>', ready ? '<a class="button small-btn quiet" href="#/setup" data-leave>Edit setup</a>' : '')}
+      ${settingRow('table', 'Google Sheet', overview.sheet ? `<a class="ext" href="${esc(overview.sheet)}" target="_blank" rel="noopener">Open the test plan${icon('external')}</a>` : '<span class="muted">Optional add-on, not connected</span>', ready ? overview.sheetless ? '<a class="button small-btn quiet" href="#/setup/sheet" data-leave>Connect a sheet</a>' : '<a class="button small-btn quiet" href="#/setup" data-leave>Edit import</a>' : '')}
+    </ul>`;
+  $('settings-body').querySelectorAll('#settings-setup, [data-leave]').forEach(a => a.onclick = () => settings.close());
   const renew = $('settings-renew');
   if (renew) renew.onclick = renewAccess;
 };
@@ -194,26 +200,24 @@ const ask = ({ title, body = '', ok, okIcon = 'check', danger = false }) => new 
   $('confirm-cancel').focus(); // the safe choice has focus
 });
 
-// --- Session dialog: a new session (topic → scope → confirm) and the log of a sync ---------
+// --- Run dialog: adding stories by key, and the log and outcome of a sync or import ---------
 
-const sessionDlg = $('session');
-let sessionView = { mode: 'form' };
-let sessionStream = null;
-const JOB_TEXT = {
-  sync: ['Syncing the domain', 'Collects the domain again and checks the sheet against Jira. Reads only: nothing is written to Jira or the sheet.'],
-  'session-scope': ['Checking the scope', 'Reads the sheet and Jira to see which stories the domain covers. Nothing is collected yet.'],
-  'session-start': ['Switching domain', 'Collects the stories you confirmed.'],
-  'import-scope': ['Looking up the tickets', 'Reads Jira and the sheet to find the tickets and their rows. Nothing is collected yet.'],
-  'import-start': ['Importing the tickets', 'Collects the tickets you confirmed into the domain.'],
+const runDlg = $('run-dialog');
+let runView = { mode: 'add' };
+let runDlgStream = null;
+const jobText = (action) => ({
+  sync: ['Syncing', `Collects your stories again and checks ${overview.sheetless ? 'your results' : 'the sheet'} against Jira. Reads only: nothing is written to ${jiraOrSheet()}.`],
+  'import-start': ['Importing the stories', 'Collects their criteria, status and attachments list. Reads only.'],
+  'setup-scan': ['Reading the sheet', 'Reads only: nothing is saved until you review it.'],
+})[action];
+const openRunDialog = (mode) => {
+  const job = collectJob();
+  runView = job ? { mode: 'job', id: job.id } : { mode: mode ?? 'add' };
+  renderRunDialog();
+  if (!runDlg.open) runDlg.showModal();
 };
-const openSession = (mode) => {
-  const job = sessionJob();
-  sessionView = job ? { mode: 'job', id: job.id } : { mode: mode ?? 'form' };
-  renderSession();
-  if (!sessionDlg.open) sessionDlg.showModal();
-};
-$('session-close').onclick = () => sessionDlg.close();
-sessionDlg.addEventListener('close', () => { sessionStream?.close(); sessionStream = null; });
+$('rundlg-close').onclick = () => runDlg.close();
+runDlg.addEventListener('close', () => { runDlgStream?.close(); runDlgStream = null; });
 
 // --- Sync report: what a sync found (.sync.json) and the Jira half (.status.json), as follow-up actions ---
 
@@ -225,12 +229,6 @@ const tierRank = (t) => { const m = /^P(\d+)/i.exec(String(t ?? '')); return m ?
 const syncStory = (key, summary, extra = '', side = '') =>
   `<li><a href="#/${esc(key)}"${side ? ` data-side="${side}"` : ''}><b class="key">${esc(key)}</b> ${esc(summary || summaryOf(key))}</a>${extra}</li>`;
 const syncAction = (id, title, items, after = '') => `<li class="sync-action" data-action="${id}"><h4>${esc(title)}</h4><ul class="sync-stories">${items.join('')}</ul>${after}</li>`;
-// The import picker's ticket list from this sync: .scope.json in import mode, written by this run.
-const syncScope = (run) => {
-  const sc = overview.scope;
-  return sc?.mode === 'import' && (!run || !sc.checkedAt || new Date(sc.checkedAt) >= new Date(run.startedAt)) ? sc : null;
-};
-
 const syncReport = (run) => {
   const sync = overview.sync;
   const fresh = syncFresh(run, sync);
@@ -238,27 +236,26 @@ const syncReport = (run) => {
   const jiraFresh = Boolean(overview.jira?.checkedAt) && (!run || new Date(overview.jira.checkedAt) >= new Date(run.startedAt));
   const jira = jiraFresh ? overview.jira : {};
   const said = run?.result ? `<details class="outcome-text"${fresh ? '' : ' open'}><summary>What the run said</summary><div class="md">${markdown(run.result)}</div></details>` : '';
-  const untouched = '<p class="small muted sync-readonly">Nothing was written to Jira or the sheet.</p>';
+  const untouched = `<p class="small muted sync-readonly">Nothing was written to ${jiraOrSheet()}.</p>`;
   if (!fresh) return `<div class="sync-report"><div class="alert alert-bad outcome">${icon('cross')}<div><b>The sync didn't finish.</b> ${run?.state === 'done' ? 'The run ended without writing its report' : 'The run failed or was stopped'}, so there are no follow-up actions; sync again to get them.</div></div>${untouched}${said}</div>`;
   const added = sync.added ?? [], changed = sync.criteriaChanged ?? [], cands = sync.candidates ?? [], missing = sync.missingName ?? [];
   const toMove = jira.toMove ?? [], retest = jira.retest ?? [], flags = jira.flags ?? [];
   const others = overview.stories.filter(x => x.owner?.state === 'other');
   const stopped = sync.outcome === 'stopped-over-limit';
-  const sentence = stopped ? `Stopped before collecting: ${cands.length} new stories is over the limit of 10.`
-    : sync.outcome === 'nothing-new' ? 'Nothing new: the domain is up to date.'
+  const sentence = stopped ? `Didn't add ${cands.length} new stories: that is over the limit of 10.`
+    : sync.outcome === 'nothing-new' ? 'Nothing new: your stories are up to date.'
     : `Collected ${plural(added.length, 'new story', 'new stories')}.`;
   const counts = [['Stories added', added.length], ['Criteria changed', changed.length], ['To move in Jira', toMove.length], ['Ready for retest', retest.length], ['To check', flags.length]];
-  const scope = syncScope(run);
   const actions = [
     toMove.length && syncAction('move', `Move ${plural(toMove.length, 'ticket')} in Jira`, toMove.map(t => syncStory(t.key, t.summary, t.moveTo ? ` <span class="pill warn">${icon('arrow')} ${esc(t.moveTo)}</span>` : ''))),
     retest.length && syncAction('retest', `Retest ${plural(retest.length, 'story', 'stories')} that came back to QA Testing`, retest.map(t => syncStory(t.key, t.summary))),
-    stopped && cands.length && syncAction('choose', `Choose which of ${cands.length} new tickets to collect`,
-      [...cands].sort((a, b) => tierRank(a.tier) - tierRank(b.tier)).map(c => syncStory(c.key, c.summary, `<span class="small muted"> · ${[c.tier, c.status].filter(Boolean).map(esc).join(' · ')}</span>`)),
-      `<div class="sync-action-do">${scope ? '' : '<span class="small muted">The run didn\'t save the ticket list: import them by key instead.</span>'}<button type="button" class="primary" id="sync-choose" ${scope ? '' : 'disabled'}>${icon('import')} Choose tickets</button></div>`),
+    stopped && cands.length && syncAction('choose', `Choose which of ${cands.length} new stories to add`,
+      [...cands].sort((a, b) => tierRank(a.tier) - tierRank(b.tier)).map(c => `<li><label><input type="checkbox" class="sync-pick" value="${esc(c.key)}"> <b class="key">${esc(c.key)}</b> ${esc(c.summary)}<span class="small muted"> · ${[c.tier, c.status].filter(Boolean).map(esc).join(' · ')}</span></label></li>`),
+      `<div class="sync-action-do"><button type="button" class="primary" id="sync-choose" disabled>${icon('plus')} Add them</button></div>`),
     changed.length && syncAction('changed', `Check ${plural(changed.length, 'story', 'stories')} whose criteria changed`,
       changed.map(c => syncStory(c.key, c.summary, `<div class="small">${esc(c.what ?? '')} <a href="#/${esc(c.key)}" data-side="plan" class="sync-hint">Open the test plan and prepare it again</a></div>`))),
     missing.length && syncAction('name', `Put your name in the Tester cell of ${plural(missing.length, 'row')}`, missing.map(r => syncStory(r.key, '', `<span class="small muted"> · ${esc(r.tab ?? '')} row ${esc(r.row)}</span>`))),
-    flags.length && syncAction('flags', `Look at ${plural(flags.length, 'mismatch', 'mismatches')} between the sheet and Jira`, flags.map(f => syncStory(f.key, f.summary, `<div class="small">${esc(f.flag ?? '')}</div>`))),
+    flags.length && syncAction('flags', `Look at ${plural(flags.length, 'mismatch', 'mismatches')} between ${overview.sheetless ? 'your results' : 'the sheet'} and Jira`, flags.map(f => syncStory(f.key, f.summary, `<div class="small">${esc(f.flag ?? '')}</div>`))),
     others.length && syncAction('owners', `${plural(others.length, 'story', 'stories')} ${others.length === 1 ? 'is' : 'are'} now on another tester's name`, others.map(x => syncStory(x.key, x.summary, x.owner?.tester ? `<span class="small muted"> · ${esc(x.owner.tester)}</span>` : ''))),
   ].filter(Boolean);
   const left = sync.left ?? {};
@@ -283,178 +280,138 @@ const syncReport = (run) => {
   </div>`;
 };
 
-const sessionOutcome = (job, state) => {
+const importOutcome = (job, state) => {
   if (job?.action === 'sync') return syncReport(job);
   const said = job?.result ? `<details class="outcome-text" open><summary>What the run said</summary><div class="md">${markdown(job.result)}</div></details>` : '';
-  if (['import-start', 'session-start'].includes(job?.action)) {
+  if (job?.action === 'import-start') {
     const fresh = (job.targets ?? []).filter(k => { const st = overview.stories.find(x => x.key === k); return st?.collectedAt && new Date(st.collectedAt) >= new Date(job.startedAt); });
     const missed = (job.targets ?? []).filter(k => !fresh.includes(k));
-    if (!fresh.length) return `<div class="alert alert-bad outcome">${icon('cross')}<div><b>Nothing was ${job.action === 'import-start' ? 'imported' : 'collected'}.</b> The run ${state === 'done' ? 'stopped without collecting' : 'failed or was stopped'}; the inbox is unchanged.${said}</div></div>`;
-    return `<div class="alert alert-ok outcome">${icon('check')}<div><b>${job.action === 'import-start' ? 'Imported' : 'Collected'} ${esc(fresh.join(', '))}.</b>${missed.length ? ` Not collected: ${esc(missed.join(', '))}.` : ''} Open ${fresh.length > 1 ? 'them' : 'it'} in the inbox to prepare the test plan.${said.replace(' open>', '>')}</div></div>`;
+    if (!fresh.length) return `<div class="alert alert-bad outcome">${icon('cross')}<div><b>Nothing was imported.</b> The run ${state === 'done' ? 'stopped without collecting' : 'failed or was stopped'}; the inbox is unchanged.${said}</div></div>`;
+    return `<div class="alert alert-ok outcome">${icon('check')}<div><b>Imported ${esc(fresh.join(', '))}.</b>${missed.length ? ` Not imported: ${esc(missed.join(', '))}.` : ''} Open ${fresh.length > 1 ? 'them' : 'it'} in the inbox to prepare the test plan.${said.replace(' open>', '>')}</div></div>`;
   }
   return said ? `<div class="outcome-plain">${said}</div>` : '';
 };
 
-const SCOPE_GROUPS = [['mine', 'On your name'], ['empty', 'Tester cell empty']];
-const scopeGroupOf = (st) => st.tester === 'mine' ? 'mine' : 'empty';
 // A story link in the dialog leads out of it: close the dialog, and open the tab the link asks for.
 let nextSideTab = null;
-$('session-body').addEventListener('click', (e) => {
+$('rundlg-body').addEventListener('click', (e) => {
   const a = e.target.closest('a[href^="#/"]');
   if (!a) return;
   nextSideTab = a.dataset.side ?? null;
-  sessionDlg.close();
+  runDlg.close();
   if (location.hash === a.getAttribute('href')) { e.preventDefault(); if (nextSideTab) { sideTab = nextSideTab; nextSideTab = null; } render(); }
 });
 
-const renderSession = () => {
-  const body = $('session-body');
-  const v = sessionView;
+const renderRunDialog = () => {
+  const body = $('rundlg-body');
+  const v = runView;
   if (v.mode === 'job') {
     const job = overview.jobs.find(j => j.id === v.id);
-    const [title, what] = JOB_TEXT[job?.action] ?? ['Running', ''];
-    $('session-title').textContent = title;
+    const [title, what] = jobText(job?.action) ?? ['Running', ''];
+    $('rundlg-title').textContent = title;
     body.innerHTML = `
       <p class="small muted">${esc(what)}</p>
-      <div class="log session-log" id="session-log"></div>
-      <div class="dialog-actions" id="session-actions">${job?.state === 'running' ? `<button type="button" id="session-stop">${icon('stop')} Stop</button>` : ''}</div>`;
-    const log = $('session-log');
-    sessionStream?.close();
-    sessionStream = new EventSource(`/api/jobs/${v.id}/events`);
-    sessionStream.onmessage = async (m) => {
+      <div class="log rundlg-log" id="rundlg-log"></div>
+      <div class="dialog-actions" id="rundlg-actions">${job?.state === 'running' ? `<button type="button" id="rundlg-stop">${icon('stop')} Stop</button>` : ''}</div>`;
+    const log = $('rundlg-log');
+    runDlgStream?.close();
+    runDlgStream = new EventSource(`/api/jobs/${v.id}/events`);
+    runDlgStream.onmessage = async (m) => {
       const e = JSON.parse(m.data);
       log.appendChild(logLine(e)); log.scrollTop = log.scrollHeight;
       if (e.type !== 'end') return;
-      sessionStream.close();
+      runDlgStream.close();
       if (job?.state === 'running') await refresh();
-      if (job.action.endsWith('-scope') && e.state === 'done' && overview.scope) { sessionView = { mode: 'scope' }; renderSession(); return; }
-      if (job.action === 'sync') { sessionView = { mode: 'sync' }; renderSession(); return; }
+      if (job.action === 'sync') { runView = { mode: 'sync' }; renderRunDialog(); return; }
       // Say what the run achieved, not only that it ended: a collect run can stop without collecting.
       const ended = overview.jobs.find(j => j.id === v.id) ?? job;
-      $('session-actions').insertAdjacentHTML('beforebegin', sessionOutcome(ended, e.state));
-      $('session-actions').innerHTML = `<button type="button" class="primary" id="session-done">${icon('check')} Close</button>`;
-      $('session-done').onclick = () => sessionDlg.close();
+      $('rundlg-actions').insertAdjacentHTML('beforebegin', importOutcome(ended, e.state));
+      $('rundlg-actions').innerHTML = `<button type="button" class="primary" id="rundlg-done">${icon('check')} Close</button>`;
+      $('rundlg-done').onclick = () => runDlg.close();
     };
-    const stop = $('session-stop');
+    const stop = $('rundlg-stop');
     if (stop) stop.onclick = () => api(`/api/jobs/${v.id}/stop`, { method: 'POST' });
     return;
   }
   if (v.mode === 'sync') {
     const run = overview.lastSync;
-    $('session-title').textContent = `Sync report · ${fmt(run?.endedAt ?? overview.sync?.syncedAt)}`;
-    body.innerHTML = `${syncReport(run)}<div class="dialog-actions"><button type="button" class="primary" id="session-done">${icon('check')} Close</button></div>`;
-    $('session-done').onclick = () => sessionDlg.close();
+    $('rundlg-title').textContent = `Sync report · ${fmt(run?.endedAt ?? overview.sync?.syncedAt)}`;
+    body.innerHTML = `${syncReport(run)}<div class="dialog-actions"><button type="button" class="primary" id="rundlg-done">${icon('check')} Close</button></div>`;
+    $('rundlg-done').onclick = () => runDlg.close();
     const choose = $('sync-choose');
-    if (choose) choose.onclick = () => { sessionView = { mode: 'scope', from: 'sync' }; renderSession(); };
+    if (choose) {
+      const picks = () => [...body.querySelectorAll('.sync-pick:checked')].map(i => i.value);
+      body.querySelectorAll('.sync-pick').forEach(i => i.onchange = () => { choose.disabled = !picks().length; choose.innerHTML = `${icon('plus')} Add ${picks().length || 'them'}`; });
+      choose.onclick = async () => { if (await addStories(picks().join(' '))) { runView = { mode: 'add' }; renderRunDialog(); } };
+    }
     return;
   }
-  if (v.mode === 'scope' && overview.scope) {
-    const sc = overview.scope;
-    const importing = sc.mode === 'import';
-    $('session-title').textContent = importing ? `Import into ${sc.topic}` : `Change domain to ${sc.topic}`;
-    const stories = sc.stories ?? [];
-    const known = new Set(overview.stories.map(x => x.key));
-    // A sync over the limit marks whose each candidate is: those come grouped, and none is picked for the tester.
-    const grouped = stories.some(st => st.tester);
-    const scopeItem = (st, group = '') => `
-        <li><label><input type="checkbox" class="scope-pick" value="${esc(st.key)}"${group ? ` data-group="${group}"` : ' checked'}>
-          <span>${st.tier ? `<span class="pill tier">${esc(st.tier)}</span> ` : ''}<b class="key">${esc(st.key)}</b> ${esc(st.summary ?? '')}<span class="small muted"> · ${esc(st.status ?? '')}${st.rows?.length ? ` · row ${esc(st.rows.join(', '))}` : ' · no sheet row'}${known.has(st.key) ? ' · already in the inbox' : ''}</span></span></label></li>`;
-    const fromSync = v.from === 'sync';
-    body.innerHTML = `
-      <p class="small muted">Looked up ${esc(fmt(sc.checkedAt))}. ${importing ? `The tickets join ${esc(overview.session?.topic ?? 'the current domain')}. A ticket already in the inbox is collected again, with its latest criteria.`
-        : overview.session ? `This replaces ${esc(overview.session.topic)} as your domain; its stories stay in the inbox.` : ''}</p>
-      ${(() => {
-        // Keys asked for that came back as another ticket (such as a sub-task listed as its parent).
-        if (!importing) return '';
-        const asked = overview.jobs.filter(j => j.action === 'import-scope').at(-1)?.targets ?? [];
-        const found = new Set([...stories.map(x => x.key), ...(sc.notFound ?? []).map(x => x.key)]);
-        const swapped = asked.filter(k => !found.has(k));
-        return swapped.length ? `<div class="alert alert-warn">${icon('alert')}<div><b>Not found as asked:</b> ${esc(swapped.join(', '))} ${swapped.length > 1 ? 'are' : 'is'} not in the list below; another ticket came back instead. Check the note below before importing.</div></div>` : '';
-      })()}
-      ${sc.notFound?.length ? `<div class="alert alert-warn">${icon('alert')}<div><b>Not found:</b> ${sc.notFound.map(n => `${esc(n.key)} (${esc(n.reason)})`).join(', ')}</div></div>` : ''}
-      ${!stories.length ? '<p>No stories found for this domain.</p>'
-        : grouped ? SCOPE_GROUPS.map(([id, label]) => {
-          const list = stories.filter(st => scopeGroupOf(st) === id).sort((a, b) => tierRank(a.tier) - tierRank(b.tier));
-          return list.length ? `<section class="scope-group">
-            <label class="scope-group-head"><input type="checkbox" class="scope-all" data-group="${id}" aria-label="Select all ${esc(label)}"> <b>${esc(label)}</b> <span class="count">${list.length}</span></label>
-            <ul class="scope-list">${list.map(st => scopeItem(st, id)).join('')}</ul></section>` : '';
-        }).join('')
-        : `<ul class="scope-list">${stories.map(st => scopeItem(st)).join('')}</ul>`}
-      ${sc.missingName?.length ? `<div class="alert alert-warn">${icon('alert')}<div><b>Your name is missing</b> on ${sc.missingName.map(r => `row ${esc(r.row)} (${esc(r.key)})`).join(', ')}. Add it in the sheet before reporting.</div></div>` : ''}
-      ${sc.othersRows?.length ? `<div class="alert alert-info">${icon('info')}<div><b>Left out, assigned to someone else:</b> ${sc.othersRows.map(r => `${esc(r.key)} (row ${esc(r.row)}, ${esc(r.tester)})`).join(', ')}. To take one over, agree it with them and change the name in the sheet.</div></div>` : ''}
-      ${sc.skipped?.length ? `<p class="small muted">Skipped: ${sc.skipped.map(r => `${esc(r.key)} (${esc(r.reason)})`).join(', ')}</p>` : ''}
-      ${sc.notes ? `<p class="small">${esc(sc.notes)}</p>` : ''}
-      <div class="dialog-actions">
-        <button type="button" id="scope-back">${fromSync ? 'Back to the report' : importing ? 'Change tickets' : 'Change domain'}</button>
-        ${stories.length ? `<button type="button" class="primary" id="scope-start"${grouped ? ' disabled' : ''}>${icon(importing ? 'import' : 'play')} ${importing ? 'Import' : 'Switch with'} <span id="scope-n">${grouped ? 0 : stories.length}</span> ${importing ? 'tickets' : 'stories'}</button>` : ''}
-      </div>`;
-    const picks = () => [...body.querySelectorAll('.scope-pick:checked')].map(i => i.value);
-    // Each group's header box follows its tickets: checked when all are, a dash when some are.
-    const recount = () => {
-      body.querySelectorAll('.scope-all').forEach(all => {
-        const boxes = [...body.querySelectorAll(`.scope-pick[data-group="${all.dataset.group}"]`)], on = boxes.filter(b => b.checked).length;
-        all.checked = on === boxes.length; all.indeterminate = on > 0 && on < boxes.length;
-      });
-      $('scope-n').textContent = picks().length; $('scope-start').disabled = !picks().length;
-    };
-    body.querySelectorAll('.scope-pick').forEach(c => c.onchange = recount);
-    body.querySelectorAll('.scope-all').forEach(all => all.onchange = () => {
-      body.querySelectorAll(`.scope-pick[data-group="${all.dataset.group}"]`).forEach(b => { b.checked = all.checked; });
-      recount();
-    });
-    $('scope-back').onclick = () => { if (fromSync) { sessionView = { mode: 'sync' }; renderSession(); return; } sessionView = importing ? { mode: 'import', text: stories.map(x => x.key).join(', ') } : { mode: 'form', topic: sc.topic }; renderSession(); };
-    const start = $('scope-start');
-    if (start) start.onclick = async () => {
-      try {
-        const job = await api(importing ? '/api/import/start' : '/api/session/start', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ keys: picks() }) });
-        await loadOverview(); sessionView = { mode: 'job', id: job.id }; renderSession();
-      } catch (e) { alert(e.message); }
-    };
-    return;
-  }
-  if (v.mode === 'import') {
-    $('session-title').textContent = `Import tickets into ${overview.session?.topic ?? 'the domain'}`;
-    body.innerHTML = `
-      <form id="import-form" class="topic-form">
-        <label for="import-keys">Ticket keys or Jira links</label>
-        <textarea id="import-keys" rows="4" placeholder="SHOP-123, SHOP-456&#10;https://…/browse/SHOP-789">${esc(v.text ?? '')}</textarea>
-        <p class="small muted" id="import-found">Up to 20 at a time.</p>
-        <p class="small muted">Each ticket's sheet rows come along whatever their topic; rows assigned to another tester are left out. You see what was found before anything is collected.</p>
-        <div class="dialog-actions"><button type="submit" class="primary" id="import-go" disabled>${icon('review')} Look them up</button></div>
-      </form>`;
-    const area = $('import-keys');
-    const update = () => {
-      const keys = [...new Set(area.value.toUpperCase().match(/\b[A-Z][A-Z0-9]+-\d+\b/g) ?? [])];
-      $('import-found').textContent = keys.length ? `${plural(keys.length, 'ticket')}: ${keys.join(', ')}${keys.length > 20 ? ' (at most 20)' : ''}` : 'Up to 20 at a time.';
-      $('import-go').disabled = !keys.length || keys.length > 20;
-    };
-    area.oninput = update; update();
-    $('import-form').onsubmit = async (ev) => {
-      ev.preventDefault();
-      try {
-        const job = await api('/api/import/scope', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text: area.value }) });
-        await loadOverview(); sessionView = { mode: 'job', id: job.id }; renderSession();
-      } catch (e) { alert(e.message); }
-    };
-    area.focus();
-    return;
-  }
-  $('session-title').textContent = 'Change domain';
+  $('rundlg-title').textContent = 'Add stories';
   body.innerHTML = `
-    <form id="topic-form" class="topic-form">
-      <label for="topic">Domain</label>
-      <input id="topic" name="topic" required autocomplete="off" value="${esc(v.topic ?? '')}" placeholder="As the sheet's Domain column names it, such as Account">
-      <p class="small muted">Collects every sheet row in this domain. Rows assigned to another tester are left out. You see the scope before anything is collected.</p>
-      <div class="dialog-actions"><button type="submit" class="primary">${icon('review')} Check the scope</button></div>
-    </form>`;
-  $('topic-form').onsubmit = async (ev) => {
-    ev.preventDefault();
-    try {
-      const job = await api('/api/session/scope', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ topic: $('topic').value }) });
-      await loadOverview(); sessionView = { mode: 'job', id: job.id }; renderSession();
-    } catch (e) { alert(e.message); }
-  };
-  $('topic').focus();
+    <div id="add-box"></div>
+    <div class="dialog-actions"><button type="button" class="primary" id="add-go">${icon('import')} Import</button></div>`;
+  drawAdding($('add-box'));
+  const go = $('add-go'), n = importable().length;
+  go.disabled = Boolean(whyNoImport());
+  go.title = whyNoImport();
+  if (n) go.innerHTML = `${icon('import')} Import ${plural(n, 'story', 'stories')}`;
+  go.onclick = async () => { const job = await startImport(); if (job) { runView = { mode: 'job', id: job.id }; renderRunDialog(); } };
+};
+
+// --- Adding stories by key or link: the same box in the setup and in the run dialog ----------------
+
+let addText = '', addError = '', addNote = '';
+const post = (path, body = {}) => api(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+const importable = () => overview.adding.filter(e => e.state === 'found' && !e.heldBy);
+const lookingUp = () => overview.adding.some(e => e.state === 'looking');
+const whyNoImport = () => collectJob() ? 'Wait for the run to finish.' : lookingUp() ? 'Waiting for the titles from Jira.' : !overview.adding.length ? 'Add a story first.' : !importable().length ? 'None of these can be imported.' : '';
+// Redraws what shows the stories being added, wherever that is.
+const redrawAdding = () => { if (runDlg.open && runView.mode === 'add') renderRunDialog(); if (view === 'setup') renderDetail(); };
+const addStories = async (text) => {
+  addError = addNote = '';
+  try {
+    const r = await post('/api/adding', { text });
+    addText = '';
+    addNote = [r.already.length && `${r.already.join(', ')} ${r.already.length > 1 ? 'are' : 'is'} already in your list.`, r.archived.length && `${r.archived.join(', ')} ${r.archived.length > 1 ? 'are' : 'is'} archived: restore ${r.archived.length > 1 ? 'them' : 'it'} in the inbox.`].filter(Boolean).join(' ');
+  } catch (e) { addError = e.message; }
+  await refresh(); redrawAdding();
+  return !addError;
+};
+const startImport = async () => {
+  try { const job = await post('/api/adding/start'); await refresh(); return job; } catch (e) { alert(e.message); return null; }
+};
+const drawAdding = (box) => {
+  const had = document.activeElement?.id === 'add-key';
+  const line = (e) => e.state === 'looking' ? '<span class="muted">Looking up…</span>'
+    : e.state === 'found' ? `<span class="add-title" title="${esc(e.summary)}">${esc(e.summary)}</span>${e.heldBy ? `<span class="small add-bad">On ${esc(e.heldBy)}'s name in the sheet: not imported</span>` : ''}`
+    : `<span class="add-bad">${e.state === 'missing' ? `Not found: ${esc(e.reason)}` : `${esc(e.reason)}.`}</span>`;
+  const locked = Boolean(collectJob());
+  box.innerHTML = `
+    <form class="add-form" id="add-form">
+      <label for="add-key">Add a story by key or link</label>
+      <div class="add-row"><input type="text" id="add-key" autocomplete="off" spellcheck="false" placeholder="SHOP-123 or a Jira link" value="${esc(addText)}" aria-describedby="add-help" aria-invalid="${Boolean(addError)}">
+        <button type="submit">Add</button></div>
+      <span class="small ${addError ? 'add-bad' : 'muted'}" id="add-help" role="status">${esc(addError || addNote || 'Paste several at once if you like. TestPilot gets the titles from Jira.')}</span>
+    </form>
+    ${overview.adding.length ? `<ul class="add-list" aria-label="Stories to import">${overview.adding.map(e => `
+      <li class="${e.state}${e.heldBy ? ' held' : ''}"><span class="key">${esc(e.key)}</span><span class="add-what">${line(e)}</span>
+        <button type="button" class="icon-btn" data-drop="${esc(e.key)}" aria-label="Remove ${esc(e.key)}" ${locked ? 'disabled' : ''}>${icon('cross')}</button></li>`).join('')}</ul>` : ''}
+    ${overview.adding.some(e => e.state === 'failed') && !lookingUp() ? `<button type="button" class="linkish" id="add-retry">Look up again</button>` : ''}`;
+  const input = $('add-key');
+  input.oninput = () => { addText = input.value; };
+  $('add-form').onsubmit = (e) => { e.preventDefault(); if (input.value.trim()) addStories(input.value); else input.focus(); };
+  box.querySelectorAll('[data-drop]').forEach(b => b.onclick = async () => { try { await post(`/api/adding/${b.dataset.drop}/remove`); } catch (e) { alert(e.message); } await refresh(); redrawAdding(); $('add-key')?.focus(); });
+  $('add-retry')?.addEventListener('click', async () => { await post('/api/adding/retry'); await refresh(); redrawAdding(); });
+  if (had) { input.focus(); input.setSelectionRange(input.value.length, input.value.length); }
+  followJob(overview.jobs.find(j => j.action === 'import-lookup' && j.state === 'running'), redrawAdding);
+};
+// Shows a run's outcome the moment it ends, rather than at the next poll.
+const followed = new Set();
+const followJob = (job, then) => {
+  if (!job || followed.has(job.id)) return;
+  followed.add(job.id);
+  const source = new EventSource(`/api/jobs/${job.id}/events`);
+  source.onmessage = async (m) => { if (JSON.parse(m.data).type === 'end') { source.close(); await refresh(); then(); } };
 };
 
 // --- Left: inbox ------------------------------------------------------------------------
@@ -465,7 +422,7 @@ const checkedAt = (key) => overview.jira?.keyChecks?.[key] ?? overview.jira?.che
 // "I moved it" counts until a Jira check newer than the move says otherwise.
 const movedBy = (key) => { const m = overview.moves?.[key]; const c = checkedAt(key); return m && (!c || m.at > c) ? m : null; };
 const jiraStatus = (key) => movedBy(key)?.lane ?? overview.jira?.statuses?.[key] ?? null;
-const jiraChecking = (key) => overview.jobs.some(j => j.state === 'running' && (j.key === 'JIRA' || j.key === 'SESSION' || (j.action === 'jira-check' && j.key === key)));
+const jiraChecking = (key) => overview.jobs.some(j => j.state === 'running' && (j.key === 'JIRA' || j.key === 'COLLECT' || (j.action === 'jira-check' && j.key === key)));
 // A sheet whose own Jira column lags behind holds no task for the tester: that column isn't theirs to
 // write (it follows the sheet's Jira Status tab), so it never keeps a story waiting on Jira.
 const sheetLags = (f) => f.kind ? f.kind === 'sheet-lags' : /Jira column lags/i.test(f.flag ?? '');
@@ -495,20 +452,20 @@ const placeOf = (s) => {
   const done = s.jiraOnly || ['reported', 'skipped'].includes(s.stage);
   if (done && s.retest) return { group: 'test', line: `Back in QA Testing since your test on ${s.retest.testDate || 'an unknown date'}: test it again`, rank: 0 };
   if (done) {
-    const lane = jiraStatus(s.key), want = MOVE_TO[s.rowState];
+    const lane = jiraStatus(s.key), want = moveTo(s.rowState);
     if (!lane) return { group: 'jira', line: 'Jira lane unknown: check Jira', rank: 1 };
     // Not testable has no lane in the rules (context.md): it waits, but nothing contradicts.
     if (lane === 'QA Testing' && s.rowState && !want) return { group: 'jira', line: `Still in QA Testing: the rules give ${s.rowState} no lane`, rank: 1 };
-    if (lane === 'QA Testing') return { group: 'jira', line: `Still in QA Testing${want ? `: move it to ${want}` : ''}`, mismatch: `Sheet ${s.rowState ?? 'has no result'}, Jira QA Testing`, rank: 0 };
+    if (lane === 'QA Testing') return { group: 'jira', line: `Still in QA Testing${want ? `: move it to ${want}` : ''}`, mismatch: `${overview.sheetless ? 'Result' : 'Sheet'} ${s.rowState ?? 'has no result'}, Jira QA Testing`, rank: 0 };
     // "No retest needed" accepts the lane Jira gave the ticket, so its flag no longer applies.
     const flag = !movedBy(s.key) && !s.noRetest && jiraFlag(s.key);
-    if (flag) return { group: 'jira', line: flag.flag, mismatch: `Sheet ${flag.sheet}, Jira ${flag.jira}`, rank: 0 };
+    if (flag) return { group: 'jira', line: flag.flag, mismatch: `${overview.sheetless ? 'Result' : 'Sheet'} ${flag.sheet}, Jira ${flag.jira}`, rank: 0 };
     return { group: 'finished', line: `${s.stage === 'skipped' ? 'Report skipped' : 'Reported'} · ${lane}${s.noRetest ? ' · no retest needed' : ''}`, rank: 0 };
   }
   if (s.stage === 'collected') return { group: 'prepare', line: 'Prepare the test plan', rank: 0 };
   if (s.next.action === 'test') return { group: 'test', line: s.next.label, rank: 1 };
   const open = s.counts?.manualOpen ?? 0;
-  if (open) return { group: 'test', line: `${plural(open, 'manual case')} to test${s.reportedEarly ? ' · result already in the sheet' : ''}`, rank: 2 };
+  if (open) return { group: 'test', line: `${plural(open, 'manual case')} to test${s.reportedEarly ? ' · already reported' : ''}`, rank: 2 };
   if (s.next.action === 'report-draft') return { group: 'report', line: s.next.label, rank: 1 };
   if (s.next.action === 'report-post') return { group: 'report', line: 'Review the draft and post it', rank: 0 };
   return { group: 'report', line: s.next.label, rank: 2 };
@@ -521,7 +478,7 @@ const selected = new Set();
 // Filters are a per-viewer convenience, kept in this browser only.
 const FILTERS = {
   stage: { label: 'Stage', values: ['collected', 'prepared', 'tested', 'drafted', 'reported', 'skipped'], name: v => STAGES[v].label, of: s => s.stage },
-  result: { label: 'Sheet result', values: ['Passed', 'Passed with remarks', 'Failed', 'Blocked', 'Not testable', 'none'], name: v => v === 'none' ? 'No result yet' : v, of: s => s.rowState ?? 'none' },
+  result: { get label() { return overview.sheetless ? 'Result' : 'Sheet result'; }, values: ['Passed', 'Passed with remarks', 'Failed', 'Blocked', 'Not testable', 'none'], name: v => v === 'none' ? 'No result yet' : v, of: s => s.rowState ?? 'none' },
   tier: { label: 'Priority', values: ['P0', 'P1', 'P2', 'P3', 'none'], name: v => v === 'none' ? 'No tier' : v, of: s => s.tier ?? 'none' },
 };
 const loadFilters = () => { try { return JSON.parse(localStorage.getItem('inbox-filters')) ?? {}; } catch { return {}; } };
@@ -568,8 +525,10 @@ const renderInbox = () => {
     // Finished stories only come back for a search.
     .filter(s => s.place.group !== 'finished' || q)
     .filter(passesFilters)
-    .filter(s => !q || `${s.key} ${s.summary} ${s.topic ?? ''}`.toLowerCase().includes(q));
-  const list = all.filter(s => inScope(s, inboxScope));
+    .filter(s => !q || `${s.key} ${s.summary}`.toLowerCase().includes(q));
+  // Without a sheet nobody claims rows, so there is nothing to choose between.
+  const scope = overview.sheetless ? 'team' : inboxScope;
+  const list = all.filter(s => inScope(s, scope));
   const item = (s, selectable) => {
     const [stage, tone, detail] = stageOfRow(s, s.place);
     return `
@@ -619,25 +578,26 @@ const renderInbox = () => {
     <div class="inbox-top">
       <div class="brand" role="img" aria-label="TestPilot">${logo(18)}<span class="wordmark" aria-hidden="true">Test<span>Pilot</span></span></div>
       <div class="inbox-tools">
-        <button id="import" class="icon-btn" title="Import tickets by key into the domain" aria-label="Import tickets" ${overview.session && !sessionJob() ? '' : 'disabled'}>${icon('import')}</button>
-        <button id="sync" class="icon-btn sync${sessionJob() ? ' spinning' : ''}" title="${sessionJob() ? `${esc(sessionJob().title)}…` : `Sync with Jira and the sheet: collect ${esc(overview.session?.topic ?? 'the domain')} again and check Jira`}" aria-label="Sync with Jira and the sheet" ${overview.session || sessionJob() ? '' : 'disabled'}>${icon('refresh')}</button>
+        <button id="sync" class="icon-btn sync${collectJob() ? ' spinning' : ''}" title="${collectJob() ? `${esc(collectJob().title)}…` : `Sync with ${jiraAndSheet()}: collect your stories again and check Jira`}" aria-label="Sync with ${jiraAndSheet()}" ${overview.listed.length || overview.sheetImport || collectJob() ? '' : 'disabled'}>${icon('refresh')}</button>
         <button id="inbox-collapse" class="icon-btn" aria-label="Collapse inbox" title="Collapse inbox  [">${icon('panel')}</button>
       </div>
     </div>
-    ${lastSyncAt() && !sessionJob() ? `<button type="button" class="linkish sync-last" id="sync-last" title="Reopen what the last sync found">${icon('refresh')} Last sync report · ${esc(fmt(lastSyncAt()))}</button>` : ''}
+    ${lastSyncAt() && !collectJob() ? `<button type="button" class="linkish sync-last" id="sync-last" title="Reopen what the last sync found">${icon('refresh')} Last sync report · ${esc(fmt(lastSyncAt()))}</button>` : ''}
     <label class="search">${icon('search')}<input type="search" id="search" placeholder="Search key or title" aria-label="Search tickets" value="${esc(filter.q)}"><span class="kbd" aria-hidden="true">/</span></label>
     <div class="scope-chips" role="group" aria-label="Whose tickets">
-      ${SCOPES.map(([id, label]) => `<button class="chip${inboxScope === id ? ' on' : ''}" aria-pressed="${inboxScope === id}" data-scope="${id}">${label} <span class="chip-n">${open(id)}</span></button>`).join('')}
+      ${(overview.sheetless ? [] : SCOPES).map(([id, label]) => `<button class="chip${inboxScope === id ? ' on' : ''}" aria-pressed="${inboxScope === id}" data-scope="${id}">${label} <span class="chip-n">${open(id)}</span></button>`).join('')}
       <button id="filters-open" class="icon-btn" aria-label="Filters" title="Filters" aria-expanded="${!filtersPanel.hidden}" aria-controls="filters">${icon('filter')}${nFilters ? `<span class="badge">${nFilters}</span>` : ''}</button>
     </div>
     ${nFilters ? `<div class="filter-note">${nFilters} filter${nFilters > 1 ? 's' : ''} on · ${list.length} shown <button class="linkish" id="clear-filters">Clear</button></div>` : ''}
-    <div class="pane-scroll">${groups || `<div class="placeholder">${overview.stories.length ? (filterCount() || q ? 'No tickets match.' : inboxScope === 'mine' ? 'Nothing waits on you.' : 'No tickets here.') : 'No stories. Pick a domain in Settings, or run /collect in Claude Code.'}</div>`}${archivedGroup}</div>`;
+    <div class="pane-scroll">${groups || `<div class="placeholder">${!overview.stories.length && overview.setupMissing.length ? '<p>TestPilot isn\'t set up yet.</p><a class="button primary" href="#/setup">Set up TestPilot</a>' : overview.stories.length ? (filterCount() || q ? 'No tickets match.' : scope !== 'unclaimed' && (overview.sheetless || scope === 'mine') ? 'Nothing waits on you.' : 'No tickets here.') : 'No stories yet.'}</div>`}
+      <div class="inbox-add"><button type="button" id="add-story" ${overview.setupMissing.length ? 'disabled title="Set up TestPilot first"' : ''}>${icon('plus')} Add a story by key or link</button>
+        ${overview.sheetImport ? `<span class="small faint">A sync adds the stories on your name in the sheet.</span>` : ''}</div>${archivedGroup}</div>`;
   inboxEl.querySelector('.pane-scroll').scrollTop = scrollTop;
   inboxEl.querySelectorAll('[data-fold]').forEach(b => b.onclick = () => { folded.has(b.dataset.fold) ? folded.delete(b.dataset.fold) : folded.add(b.dataset.fold); renderInbox(); });
   inboxEl.querySelectorAll('[data-scope]').forEach(b => b.onclick = () => { inboxScope = b.dataset.scope; savePref('inbox-scope', inboxScope); renderInbox(); });
-  $('sync').onclick = () => sessionJob() ? openSession() : startSync();
-  $('import').onclick = () => openSession('import');
-  $('sync-last')?.addEventListener('click', () => openSession('sync'));
+  $('sync').onclick = () => collectJob() ? openRunDialog() : startSync();
+  $('add-story').onclick = () => openRunDialog('add');
+  $('sync-last')?.addEventListener('click', () => openRunDialog('sync'));
   $('inbox-collapse').onclick = () => setCollapsed(true);
   $('filters-open').onclick = () => toggleFilters();
   const checkAll = $('jira-check-all');
@@ -677,11 +637,11 @@ const renderRail = () => {
   $('inbox-expand').onclick = () => setCollapsed(false);
 };
 
-const sessionJob = () => overview.jobs.find(j => j.key === 'SESSION' && j.state === 'running') ?? null;
+const collectJob = () => overview.jobs.find(j => j.key === 'COLLECT' && j.state === 'running') ?? null;
 // When the last sync ended, from the run (in memory or its log) or else its .sync.json.
 const lastSyncAt = () => overview.lastSync?.endedAt ?? overview.lastSync?.startedAt ?? overview.sync?.syncedAt ?? null;
 const startSync = async () => {
-  try { await api('/api/sync', { method: 'POST' }); await refresh(); openSession(); } catch (e) { alert(e.message); }
+  try { await api('/api/sync', { method: 'POST' }); await refresh(); openRunDialog(); } catch (e) { alert(e.message); }
 };
 
 const prepareBatch = async (keys) => {
@@ -728,7 +688,7 @@ const toggleFilters = (open = filtersPanel.hidden) => {
 // The top bar of every ticket screen: where you are on the left, receipts from Jira and the sheet on the right.
 const topbar = (crumbs, right = '') => `<div class="topbar"><nav class="crumbs" aria-label="Breadcrumb"><a class="back-link icon-btn" href="#/" aria-label="Back to the inbox">${icon('back')}</a>${crumbs}${jiraLink()}</nav><div class="topbar-right">${right}</div></div>`;
 // Every story screen's header (topbar) ends with a link to the ticket in Jira, when the config names the Jira site.
-const jiraLink = () => jiraUrl(story.key) ? `<a class="ext small" href="${esc(jiraUrl(story.key))}" target="_blank" rel="noopener" aria-label="Open ${esc(story.key)} in Jira">Open in Jira ${icon('external')}</a>` : '';
+const jiraLink = () => story && jiraUrl(story.key) ? `<a class="ext small" href="${esc(jiraUrl(story.key))}" target="_blank" rel="noopener" aria-label="Open ${esc(story.key)} in Jira">Open in Jira ${icon('external')}</a>` : '';
 const crumbKey = (here) => `<a class="key" href="#/${esc(story.key)}">${esc(story.key)}</a><span>/</span><span class="here">${esc(here)}</span>`;
 // The ticket's Jira status; a click checks this ticket alone (also for tickets not collected here).
 const jiraChip = () => {
@@ -741,6 +701,7 @@ const jiraChip = () => {
 const sheetChip = () => {
   const rows = story.source?.sheetRows ?? [], state = story.results?.row?.sheetState;
   const tone = { ok: 'tone-ok', bad: 'tone-bad', warn: 'tone-warn' }[STATE_CLS[state]] ?? '';
+  if (overview.sheetless) return state ? `<span class="button receipt"><b>Result</b><span class="${tone}">${esc(state)}${story.rowPartial ? ' so far' : ''}</span></span>` : '';
   const inner = `<b>Sheet</b><span>${rows.length ? `Row ${esc(rows.join(', '))}` : 'No row'}</span>${state ? `<span class="${tone}">${esc(state)}${story.rowPartial ? ' so far' : ''}</span>` : ''}`;
   return overview.sheet ? `<a class="button receipt" href="${esc(overview.sheet)}" target="_blank" rel="noopener" title="Open the sheet">${inner}</a>` : `<span class="button receipt">${inner}</span>`;
 };
@@ -809,13 +770,14 @@ const stagesOf = () => {
   const reported = story.stage === 'reported' && !retest;
   const run = !e2e ? 'none' : !c ? 'todo' : ['test', 'rerun'].includes(job?.action) ? 'now'
     : a === 'test' || retest ? (overview.qaAccess.valid ? 'now' : 'blocked') : story.results ? 'done' : 'todo';
-  const hand = !manual ? 'none' : !c || run === 'now' || run === 'blocked' ? (story.manualOpen ? 'todo' : 'done') : story.manualOpen ? 'now' : 'done';
+  const stopped = story.early && manualCases().some(k => story.untested.includes(k.id));
+  const hand = !manual || stopped ? 'none' : !c || run === 'now' || run === 'blocked' ? (story.manualOpen ? 'todo' : 'done') : story.manualOpen ? 'now' : 'done';
   const draft = a === 'report-draft' ? 'now' : !retest && (['drafted', 'reported', 'skipped'].includes(story.stage) || rep?.posted) ? 'done' : 'todo';
   const review = a === 'report-post' ? 'now' : reported ? 'done' : skipped ? 'none' : 'todo';
   return [
     ['Prepare', c ? 'done' : 'now'],
     [run === 'blocked' ? 'Run · blocked' : run === 'none' ? 'Run · none' : 'Run', run],
-    [hand === 'none' ? 'Manual · none' : 'Manual', hand],
+    [stopped ? 'Manual · stopped' : hand === 'none' ? 'Manual · none' : 'Manual', hand],
     [skipped ? 'Report skipped' : 'Draft report', skipped ? 'none' : draft],
     ['Review report', review],
     [skipped ? 'Post · skipped' : 'Post', reported ? 'done' : skipped ? 'none' : 'todo'],
@@ -891,7 +853,8 @@ const renderDetail = () => {
   // The manual runner keeps its own notes as they're typed, so only the reason fields come back here.
   const typed = ['skip-reason', 'noretest-reason'].map(id => [id, $(id)?.value]).filter(([, v]) => v !== undefined);
   detailEl.dataset.screen = screen;
-  if (!story) renderEmpty();
+  if (view === 'setup') renderSetup();
+  else if (!story) renderEmpty();
   else if (story.notCollected) renderNotCollected();
   else if (view === 'run') renderRun();
   else if (view === 'manual') renderManual();
@@ -912,6 +875,12 @@ const openTab = (tab) => {
 
 // Empty state: what waits, and a way straight into the most urgent story.
 const renderEmpty = () => {
+  if (!overview.stories.length && overview.setupMissing.length) {
+    detailEl.innerHTML = `<div class="empty"><div class="empty-inner"><h1>Set up TestPilot</h1>
+      <p>Connect your company's Jira and add the stories to test.</p>
+      <div class="buttons setup-start"><a class="button primary big" href="#/setup">Start the setup</a></div></div></div>`;
+    return;
+  }
   const placed = withJiraOnly(overview.stories).map(s => ({ ...s, place: placeOf(s) })).filter(s => scopeOf(s) === 'mine');
   const by = (g) => placed.filter(s => s.place.group === g).sort((a, b) => a.place.rank - b.place.rank);
   // What waits on the tester: stories to test, report or prepare. Waiting on Jira is theirs too, but outside this UI.
@@ -949,12 +918,12 @@ const renderNotCollected = () => {
         <div class="buttons">
           ${jiraUrl(story.key) ? `<a class="button big" href="${esc(jiraUrl(story.key))}" target="_blank" rel="noopener">${icon('external')} Open in Jira</a>` : ''}
           ${moved ? `<button class="big" data-moved="undo">${icon('back')} Undo</button>` : `<button class="primary big" data-moved="${esc(m.moveTo)}">${icon('check')} I moved it</button>`}
-          <button class="big" data-import ${overview.session ? '' : 'disabled title="Pick a domain in Settings first"'}>${icon('import')} Import it</button>
+          <button class="big" data-import ${overview.setupMissing.length ? 'disabled title="Set up TestPilot first"' : ''}>${icon('import')} Import it</button>
         </div>
       </section>
     </div>`;
   detailEl.querySelectorAll('[data-moved]').forEach(b => b.onclick = () => markMoved(b.dataset.moved));
-  detailEl.querySelector('[data-import]').onclick = () => { openSession('import'); $('import-keys').value = story.key; $('import-keys').dispatchEvent(new Event('input')); };
+  detailEl.querySelector('[data-import]').onclick = async () => { await addStories(story.key); openRunDialog('add'); };
 };
 
 // #/KEY: the ticket, where its round stands, the one next step, and the result per criterion.
@@ -962,7 +931,6 @@ const renderOverview = () => {
   const src = story.source ?? {};
   const c = story.cases;
   const running = isRunning(story.key);
-  const topic = c?.session?.topic ?? overview.session?.topic;
   // Another tester claimed the row since collect: read-only, with Archive as the way out.
   const o = story.owner, locked = o?.state === 'other';
   const ownerAlert = locked
@@ -971,7 +939,7 @@ const renderOverview = () => {
     : o?.state === 'unclaimed' ? `<div class="alert alert-info">${icon('info')}<div><b>Nobody's name is on sheet row ${esc(o.row)} yet.</b> Put yours in the Tester column before you test it, so no one else picks it up.
         <div class="buttons"><button class="primary" data-claim ${running ? 'disabled' : ''} title="Puts your name in the Tester cell">${icon('user')} Collect</button></div></div></div>` : '';
   detailEl.innerHTML = `
-    ${topbar(`${topic ? `<span>${esc(topic)}</span><span>/</span>` : ''}<span class="key">${esc(story.key)}</span>${src.type ? `<span class="pill">${esc(src.type)}</span>` : ''}${src.tier ? `<span class="pill">${esc(src.tier)}</span>` : ''}`,
+    ${topbar(`<span>${esc(story.key.split('-')[0])}</span><span>/</span><span class="key">${esc(story.key)}</span>${src.type ? `<span class="pill">${esc(src.type)}</span>` : ''}${src.tier ? `<span class="pill">${esc(src.tier)}</span>` : ''}`,
       `${jiraChip()}${sheetChip()}${whoChip()}`)}
     <div class="main-body">
       <h1>${esc(src.summary ?? c?.story?.summary ?? story.key)}</h1>
@@ -982,7 +950,7 @@ const renderOverview = () => {
         <ul>${story.rerunPending.newFailures.map(f => `<li><b>${esc(f.title)}</b>: ${esc(f.before === 'passed' ? 'passed before, fails now' : f.before ? 'fails differently than before' : 'not run before')} (${esc(f.errorCode ?? 'error')}${f.page ? ` on ${esc(f.page)}` : ''})</li>`).join('')}</ul>
         Claude decides whether the app or the test is wrong.
         <div class="buttons"><button class="primary" data-action="test-judge" ${running ? 'disabled' : ''}>${icon('play')} Run with Claude</button></div></div></div>` : ''}
-      ${story.reportedEarly ? `<div class="alert alert-warn">${icon('alert')}<div><b>Reported before every case had a result.</b> ${plural(story.manualOpen, 'manual case')} still ${story.manualOpen > 1 ? 'need' : 'needs'} a result. Test ${story.manualOpen > 1 ? 'them' : 'it'} by hand; the story then asks for a new report, which updates the sheet and Jira. Don't move the ticket until then.</div></div>` : ''}
+      ${story.reportedEarly ? `<div class="alert alert-warn">${icon('alert')}<div><b>Reported before every case had a result.</b> ${plural(story.manualOpen, 'manual case')} still ${story.manualOpen > 1 ? 'need' : 'needs'} a result. Test ${story.manualOpen > 1 ? 'them' : 'it'} by hand; the story then asks for a new report, which updates ${jiraAndSheet()}. Don't move the ticket until then.</div></div>` : ''}
       ${c?.openQuestions?.length ? `<section><div class="sec-head"><h2>Open questions</h2><span class="small faint">${plural(c.openQuestions.length, 'question')}</span></div>${planQuestions(c.openQuestions, running)}</section>` : ''}
       ${acTable()}
     </div>`;
@@ -1152,7 +1120,7 @@ const renderManual = () => {
       <ol class="step-list">${steps.map(step).join('')}</ol>
       ${judged && at === null && !locked ? `<section class="case-result ${result === 'Failed' ? 'fail' : ''}" aria-label="Case result">
         <h2>Case result: ${statePill(result)}</h2>
-        <p>Follows from its steps${st.result && st.result !== derivedResult(st) ? `; you changed it from ${esc(derivedResult(st))}` : ''}. Saving records it like a run's result, and the report takes it to the sheet and Jira.</p>
+        <p>Follows from its steps${st.result && st.result !== derivedResult(st) ? `; you changed it from ${esc(derivedResult(st))}` : ''}. Saving records it like a run's result, and the report takes it to ${jiraAndSheet()}.</p>
         <div class="chips" role="group" aria-label="Case result">${MANUAL_RESULTS.map(x => `<button class="chip${result === x ? ' on' : ''}" aria-pressed="${result === x}" data-case-result="${esc(x)}">${esc(x)}</button>`).join('')}</div>
         <label class="field-label">Note for the report<textarea id="case-note" rows="3" placeholder="${esc(NOTE_ASKS[result] ?? '')}">${esc(note)}</textarea></label>
         <div class="buttons"><button class="primary big" id="case-save" ${needsNote && !note.trim() ? 'disabled' : ''} ${isRunning(story.key) ? 'disabled' : ''}>${icon('check')} Save result</button>
@@ -1315,7 +1283,7 @@ const planQuestions = (questions, running) => {
   const answers = getPlanAnswers();
   const n = questions.filter(q => answers[qText(q)]?.trim()).length;
   return `
-    <p class="small muted">Answer what you can. Applying updates the test plan and records each answer under Decisions; questions you leave empty stay open. Nothing goes to Jira or the sheet.</p>
+    <p class="small muted">Answer what you can. Applying updates the test plan and records each answer under Decisions; questions you leave empty stay open. Nothing goes to ${jiraOrSheet()}.</p>
     <div class="plan-questions">${questions.map((q, i) => questionCard(q, i, answers[qText(q)] ?? '', running)).join('')}</div>
     <div class="actions"><button class="primary" id="apply-answers" ${running || !n ? 'disabled' : ''}>${icon('check')} <span id="apply-label">${n ? `Apply ${plural(n, 'answer')}` : 'Apply answers'}</span></button></div>`;
 };
@@ -1463,7 +1431,7 @@ let finishFor = null;
 const openFolds = new Set();
 const fold = (id, title, body, count = '') => `<details class="fold" data-fold-id="${id}"${openFolds.has(id) ? ' open' : ''}>
   <summary>${icon('chevron')}${esc(title)}${count ? ` <span class="count">${count}</span>` : ''}</summary><div class="fold-body">${body}</div></details>`;
-const skipButton = `<button class="ghost big" data-skip="ask" title="For a story that needs no report: nothing is posted to Jira or written to the sheet">Skip report</button>`;
+const skipButton = () => `<button class="ghost big" data-skip="ask" title="For a story that needs no report: nothing is ${notPosted()}">Skip report</button>`;
 
 const card = ({ title, why = '', extra = '', alert = '', actions = '', side = '', done = false }) => `
   <section class="next${done ? ' done' : ''}" aria-labelledby="next-step">
@@ -1477,11 +1445,12 @@ const renewButton = () => `<button class="primary big" data-renew ${qaState() ==
 
 // A story closed in Jira but still open here gets a note above its next step, which stays: the tester
 // may still test it, or mark it finished. Finishing skips the report with the Jira status as the reason.
+const noPostReason = () => overview.sheetless ? 'It has no Jira post.' : 'It has no Jira post and changes no sheet cell.';
 const nextSection = () => {
   if (isRunning(story.key) || !closedOpen(story)) return nextCard();
   const lane = esc(jiraStatus(story.key));
   if (finishFor === story.key) return card({ title: 'Mark as finished?',
-    why: `${esc(story.key)} is ${lane} in Jira. The story leaves the inbox; nothing is posted to Jira or written to the sheet. Undo brings it back.`,
+    why: `${esc(story.key)} is ${lane} in Jira. The story leaves the inbox; nothing is ${notPosted()}. Undo brings it back.`,
     extra: `<input type="text" class="reason" id="finish-reason" maxlength="400" placeholder="Optional, for example: tested by the developer" aria-label="Why this story is finished">`,
     actions: `<button class="primary big" data-finish="confirm">${icon('check')} Mark as finished</button><button class="big" data-finish="cancel">Cancel</button>` });
   return `<div class="alert alert-info">${icon('info')}<div><b>${lane} in Jira.</b> The ticket is closed. If nothing is left to test here, mark the story as finished.
@@ -1497,6 +1466,9 @@ const nextCard = () => {
   const handButton = (cls = 'big') => firstOpen ? `<a class="button ${cls}" href="#/${key}/manual/${esc(short(firstOpen.id))}">${icon('hand')} Start ${esc(short(firstOpen.id))} by hand</a>` : '';
   // A retest redoes a manual case that already has a result: the first one that didn't pass, else the first.
   const redo = manualCases().find(k => caseState(k) !== 'pass') ?? manualCases()[0];
+  // A failed story can't pass any more: its findings can go out while other cases still lack a result.
+  const earlyButton = story.canReportEarly ? `<button class="big" data-early="ask" title="Stops testing here and drafts a report of what failed">${icon('draft')} Report findings now</button>` : '';
+  const keepTesting = story.early && !story.report?.posted ? '<button class="ghost big" data-early="undo">Continue testing</button>' : '';
   const redoButton = (cls = 'big') => redo ? `<a class="button ${cls}" href="#/${key}/manual/${esc(short(redo.id))}">${icon('hand')} Redo ${esc(short(redo.id))} by hand</a>` : '';
   if (running) {
     const job = story.jobs.find(j => j.state === 'running');
@@ -1508,12 +1480,12 @@ const nextCard = () => {
   if (closedInJira(story)) {
     const untested = story.manualOpen ?? 0;
     if (story.stage === 'skipped') return card({ done: true, title: `${esc(jiraStatus(story.key))} in Jira`,
-      why: `Finished without a report: ${esc(story.report?.skipReason ?? 'no reason given')}. Nothing was posted to Jira or written to the sheet.`,
+      why: `Finished without a report: ${esc(story.report?.skipReason ?? 'no reason given')}. Nothing was ${notPosted()}.`,
       actions: `<button class="big" data-skip="undo">${icon('back')} Undo</button>` });
     return card({ done: true, title: `${esc(jiraStatus(story.key))} in Jira`, why: `The ticket is closed and your report is in${untested ? `. ${plural(untested, 'case')} never got a result; nothing is left to record for ${untested > 1 ? 'them' : 'it'}` : ''}.` });
   }
   if (skipFor === story.key && ['report-draft', 'report-post'].includes(a)) return card({ title: 'Why does this story need no report?',
-    why: 'Nothing is posted to Jira or written to the sheet. The reason is kept in report.md.',
+    why: `Nothing is ${notPosted()}. The reason is kept in report.md.`,
     extra: `<input type="text" class="reason" id="skip-reason" maxlength="500" placeholder="For example: tested and recorded under SHOP-123" aria-label="Why this story needs no report">`,
     actions: `<button class="primary big" data-skip="confirm">${icon('check')} Skip report</button><button class="big" data-skip="cancel">Cancel</button>` });
   // Jira sent the ticket back after the report. Usually a retest, but not when, say, the defect moved
@@ -1521,12 +1493,12 @@ const nextCard = () => {
   const retest = (story.report?.posted || story.report?.skipped) && story.retest;
   const retested = retest && story.stage === 'tested';
   if (retest && noRetestFor === story.key) return card({ title: 'Why does this ticket need no retest?',
-    why: 'The posted report and the sheet stay as they are, and nothing goes to Jira. Testing the story again undoes this.',
+    why: `${overview.sheetless ? 'The posted report stays as it is' : 'The posted report and the sheet stay as they are'}, and nothing goes to Jira. Testing the story again undoes this.`,
     extra: `<input type="text" class="reason" id="noretest-reason" maxlength="500" placeholder="Optional, for example: defect moved to SHOP-123" aria-label="Why this ticket needs no retest">`,
     actions: `<button class="primary big" data-noretest="confirm">${icon('check')} No retest needed</button><button class="big" data-noretest="cancel">Cancel</button>` });
   const noRetestBtn = `<button class="ghost big" data-noretest="ask" title="For a ticket that came back without needing a new test, such as a defect moved to its own Bug. Asks for a reason and can be undone">No retest needed…</button>`;
   if (retest && retested && !story.manualOpen && a !== 'test') return card({ title: 'Retested: draft the new report',
-    why: 'The new results replace the ones in the sheet once the report is posted.',
+    why: overview.sheetless ? 'The new report covers the new results.' : 'The new results replace the ones in the sheet once the report is posted.',
     actions: `<button class="primary big" data-action="report-draft">${icon('draft')} Draft report</button>`, side: noRetestBtn });
   if (retest && (retested || ['reported', 'skipped'].includes(story.stage))) {
     const todo = [e2e && `rerun the ${plural(e2e, 'automated case')}`, firstOpen ? `redo ${story.manualOpen > 1 ? `${plural(story.manualOpen, 'case')}` : esc(short(firstOpen.id))} by hand` : manualCases().length && 'give the manual cases a new result where they need one'].filter(Boolean);
@@ -1542,7 +1514,7 @@ const nextCard = () => {
     // Skipping the report still leaves the ticket to move: to the lane its result decides, or, with no
     // result at all, to the lane the tester picks. A result without a lane (Not testable) has no move.
     const state = r?.row?.sheetState;
-    const lanes = state ? [MOVE_TO[state]].filter(Boolean) : ['Next version', 'More Work Required'];
+    const lanes = state ? [moveTo(state)].filter(Boolean) : [...new Set(Object.values(overview.lanes))];
     const undoSkip = `<button class="big" data-skip="undo">${icon('back')} Undo skip</button>`;
     return moveCard(lanes, { note: `Report skipped: ${esc(story.report?.skipReason ?? '')}. `, extra: undoSkip })
       || card({ done: true, title: 'Report skipped', why: esc(story.report?.skipReason ?? ''), actions: undoSkip });
@@ -1556,21 +1528,21 @@ const nextCard = () => {
       : `Runs <code>/test ${key}</code> through Claude Code${story.testFile && story.rerun?.reason ? ` (${esc(story.rerun.reason.toLowerCase())})` : ''}.`;
     return card({ title: `Run the ${plural(e2e, 'automated case')}${then}`, why: `${story.next.label && !/^Run the tests$/.test(story.next.label) ? `${esc(story.next.label)}. ` : ''}${hint}`,
       alert: qaOk ? '' : qaAlert(),
-      actions: `${qaOk ? runButton(r ? 'Run tests again' : 'Run tests') : renewButton()}${handButton()}`, side: prepAgain });
+      actions: `${qaOk ? runButton(r ? 'Run tests again' : 'Run tests') : renewButton()}${handButton()}${earlyButton}`, side: prepAgain });
   }
   if (story.manualOpen && !a && c) return card({ title: `Test ${firstOpen && story.manualOpen === 1 ? esc(short(firstOpen.id)) : plural(story.manualOpen, 'case')} by hand`,
     why: 'Step by step, noting what happened at each step. The case result follows from its steps.',
-    actions: `${handButton('primary big')}${e2e && r ? `<a class="button big" href="#/${key}/run">See the run</a>` : ''}`,
+    actions: `${handButton('primary big')}${earlyButton}${e2e && r ? `<a class="button big" href="#/${key}/run">See the run</a>` : ''}`,
     side: `${e2e && r ? runButton('Run tests again', 'ghost big') : ''}${prepAgain}` });
   if (a === 'report-draft') return card({ title: esc(story.next.label.replace(/^Every case has a result: d/, 'D')) || 'Draft the report',
     why: `Runs <code>/report ${key}</code> as a draft: nothing is posted until you approve it.`,
-    actions: `<button class="primary big" data-action="report-draft">${icon('draft')} Draft report</button>`, side: `${e2e ? runButton('Run tests again', 'ghost big') : ''}${skipButton}` });
-  if (a === 'report-post') return card({ title: 'Review the draft, then approve to post it', why: 'The draft shows exactly what goes to Jira and the sheet.',
-    actions: `<a class="button primary big" href="#/${key}/report">${icon('review')} Review report</a>`, side: skipButton });
-  if (story.stage === 'reported' && r?.row?.sheetState) return moveCard([MOVE_TO[r.row.sheetState]].filter(Boolean));
+    actions: `<button class="primary big" data-action="report-draft">${icon('draft')} Draft report</button>`, side: `${keepTesting || (e2e ? runButton('Run tests again', 'ghost big') : '')}${skipButton()}` });
+  if (a === 'report-post') return card({ title: 'Review the draft, then approve to post it', why: `The draft shows exactly what goes to ${jiraAndSheet()}.`,
+    actions: `<a class="button primary big" href="#/${key}/report">${icon('review')} Review report</a>`, side: `${keepTesting}${skipButton()}` });
+  if (story.stage === 'reported' && r?.row?.sheetState) return moveCard([moveTo(r.row.sheetState)].filter(Boolean));
   // The reason reads as text under a short title, with the draft and the case to redo at hand.
   if (story.next.label === NOTHING_TO_POST) return card({ title: NOTHING_TO_POST,
-    why: esc(story.report?.nothingToPost ?? 'It has no Jira post and changes no sheet cell.'),
+    why: esc(story.report?.nothingToPost ?? noPostReason()),
     actions: `<a class="button primary big" href="#/${key}/report">${icon('review')} See the draft</a>${redoButton()}`, side: prepAgain });
   if (story.next.label) return card({ title: esc(story.next.label), actions: '', side: prepAgain });
   return '';
@@ -1580,6 +1552,7 @@ const bindNext = (root) => {
   root.querySelectorAll('[data-moved]').forEach(b => b.onclick = () => markMoved(b.dataset.moved));
   root.querySelectorAll('[data-skip]').forEach(b => b.onclick = () => skipReport(b.dataset.skip));
   root.querySelectorAll('[data-noretest]').forEach(b => b.onclick = () => noRetest(b.dataset.noretest));
+  root.querySelectorAll('[data-early]').forEach(b => b.onclick = () => b.dataset.early === 'ask' ? reportEarly() : continueTesting());
   root.querySelectorAll('[data-finish]').forEach(b => b.onclick = () => finishStory(b.dataset.finish));
   root.querySelectorAll('[data-renew]').forEach(b => b.onclick = renewAccess);
   if (skipFor === story.key) $('skip-reason')?.focus();
@@ -1624,7 +1597,7 @@ const claimStory = (s) => {
 // Moves the story folder to test-cases/.archive/: into the inbox's Archived group, restorable from there.
 const archiveStory = (key) => ask({
   title: `Archive ${key}?`,
-  body: `<p>It leaves your inbox. Its test plan, results and report stay in <code>test-cases/.archive/${esc(key)}</code>, and the inbox's Archived group can restore it.</p><p class="small muted">Nothing changes in Jira or the sheet.</p>`,
+  body: `<p>It leaves your inbox. Its test plan, results and report stay in <code>test-cases/.archive/${esc(key)}</code>, and the inbox's Archived group can restore it.</p><p class="small muted">Nothing changes in ${jiraOrSheet()}.</p>`,
   ok: 'Archive', okIcon: 'inbox',
 }).then(async (yes) => {
   if (!yes) return;
@@ -1648,6 +1621,23 @@ const skipReport = async (step) => {
     skipFor = null;
     await refresh();
   } catch (e) { alert(e.message); }
+};
+
+// Reporting a failed story before every case has a result: the tester sees what goes in and what is left out.
+const reportEarly = async () => {
+  const cases = story.cases?.cases ?? [], item = (id) => { const c = cases.find(k => k.id === id); return `<li>${icon('cross')}<span><b>${esc(short(id))}</b> ${esc(c?.title ?? '')}</span></li>`; };
+  const failed = (story.results?.cases ?? []).filter(c => c.classification === 'app-defect' && cases.some(k => k.id === c.id)).map(c => c.id);
+  const yes = await ask({
+    title: `Report the findings of ${story.key} now?`,
+    body: `<p>Testing stops here, and the result stays Failed. Claude drafts a report of what failed; nothing is ${notPosted()} until you approve it.</p>
+      <ul class="confirm-list">${failed.map(item).join('')}</ul>
+      ${story.untested.length ? `<p class="small muted">Named in the report as not tested: ${story.untested.map(id => esc(short(id))).join(', ')}.</p>` : ''}`,
+    ok: 'Draft report', okIcon: 'draft',
+  });
+  if (yes) await runAction('report-draft', { early: true });
+};
+const continueTesting = async () => {
+  try { await post(`/api/stories/${story.key}/continue-testing`, {}); await refresh(); } catch (e) { alert(e.message); }
 };
 
 // Marking a story finished skips its report, with the Jira status (and the tester's note) as the reason.
@@ -1703,8 +1693,7 @@ const sideTicket = (el) => {
     <section>
       <h3 class="eyebrow">Setup</h3>
       <dl class="kv">
-        <dt>Tester</dt><dd>${esc(c?.session?.tester ?? overview.tester ?? '')}</dd>
-        <dt>Domain</dt><dd>${esc(c?.session?.topic ?? overview.session?.topic ?? '')}</dd>
+        <dt>Tester</dt><dd>${esc(c?.tester ?? c?.session?.tester ?? overview.tester ?? '')}</dd>
         ${c ? `<dt>Cases</dt><dd>${e2e} automated · ${c.cases.length - e2e} by hand</dd>
         <dt>Test file</dt><dd>${story.testFile ? `<code>${esc(story.testFile)}</code>` : '<span class="muted">Written by the first run</span>'}</dd>
         <dt>Accounts</dt><dd>${accounts.length ? accounts.map(a => `<code>${esc(a)}</code>`).join(', ') : 'None needed · QA access only'}</dd>
@@ -1722,7 +1711,7 @@ const sideTicket = (el) => {
     </section>
     <section>
       ${c?.decisions?.length ? fold('decisions', 'Decisions', `<ul class="plain">${c.decisions.map(d => `<li><b>${esc(d.question)}</b><br>${esc(d.answer)}</li>`).join('')}</ul>`, c.decisions.length) : ''}
-      ${story.sourceText ? fold('source', 'Jira story and sheet row', `<div class="md">${markdown(story.sourceText)}</div>`) : ''}
+      ${story.sourceText ? fold('source', overview.sheetless ? 'Jira story' : 'Jira story and sheet row', `<div class="md">${markdown(story.sourceText)}</div>`) : ''}
     </section>`;
   el.querySelectorAll('[data-action]').forEach(b => b.onclick = () => runAction(b.dataset.action));
 };
@@ -1899,7 +1888,7 @@ const renderReportMain = () => {
     // A draft that posts nothing (no Jira post, no sheet cell that changes) has no Approve: it says why,
     // and what comes first. Results newer than the draft ask for a new one.
     detailEl.innerHTML = `${head}<div class="report-wrap"><article class="report-doc">${!rep.posted && !rep.skipped
-      ? `<div class="alert alert-info">${icon('info')}<div><b>Nothing to report.</b> ${esc(rep.nothingToPost ?? 'It has no Jira post and changes no sheet cell.')}${story.next.label && story.next.label !== NOTHING_TO_POST ? `<p style="margin:6px 0 0"><b>Next:</b> ${esc(story.next.label)}</p>` : ''}</div></div>
+      ? `<div class="alert alert-info">${icon('info')}<div><b>Nothing to report.</b> ${esc(rep.nothingToPost ?? noPostReason())}${story.next.label && story.next.label !== NOTHING_TO_POST && story.stage !== 'reported' ? `<p style="margin:6px 0 0"><b>Next:</b> ${esc(story.next.label)}</p>` : ''}</div></div>
         ${fold('draft', 'The draft', `<div class="md">${markdown(rep.text)}</div>`)}`
       : `<p class="note">A note, not a draft: nothing here would be posted.</p><div class="md">${markdown(rep.text)}</div>`}</article></div>`;
     return;
@@ -1912,10 +1901,10 @@ const renderReportMain = () => {
   const summary = [jiraWhat && `${jiraWhat} to Jira`, m.cells.length && `${plural(m.cells.length, 'cell')} in the sheet`].filter(Boolean).join(', and writes ');
   detailEl.innerHTML = `${head}
     <div class="report-wrap"><article class="report-doc" id="report-doc">
-      <div class="doc-meta"><span>${posted ? 'What was posted' : 'Preview of what gets posted · edit any post or cell in place, or select text to comment'}</span><span>Drafted ${esc(fmt(rep.at))}</span></div>
+      <div class="doc-meta"><span>${posted ? 'What was posted' : `Preview of what gets posted · edit any post${overview.sheetless ? '' : ' or cell'} in place, or select text to comment`}</span><span>Drafted ${esc(fmt(rep.at))}</span></div>
       ${postOutcome(posted)}
       ${posted
-        ? `<div class="alert alert-ok">${icon('check')}<div><b>Posted.</b> Jira and the sheet are updated.${r.posted ? `<div class="md posted-md">${markdown(r.posted)}</div>` : ''}</div></div>`
+        ? `<div class="alert alert-ok">${icon('check')}<div><b>Posted.</b> ${overview.sheetless ? 'Jira is' : 'Jira and the sheet are'} updated.${r.posted ? `<div class="md posted-md">${markdown(r.posted)}</div>` : ''}</div></div>`
         : open ? `<div class="alert alert-warn">${icon('alert')}<div><b>${plural(open, 'open question')} before this can be posted.</b> Answer ${open > 1 ? 'them' : 'it'} below, then redraft: the draft can't be posted while questions are open.</div></div>`
         : `<div class="alert alert-info">${icon('review')}<div><b>Nothing is posted yet.</b> Approving ${summary ? `posts ${esc(summary)}` : 'posts nothing'}: exactly what is below.</div></div>`}
       ${open && !posted ? `<section><h3 class="post-group" style="margin-bottom:10px">Answer before posting</h3>
@@ -1989,7 +1978,7 @@ const renderReportSide = () => {
   const fb = getFeedback();
   const answers = getAnswers();
   const answered = r.questions.filter(q => answers[qText(q)]?.trim()).length;
-  const state = story.results?.row?.sheetState, lane = MOVE_TO[state];
+  const state = story.results?.row?.sheetState, lane = moveTo(state);
   // What posting does, one line per post; moving the ticket stays the tester's own step (context.md).
   const lines = [
     ...r.jira.map(j => `<li>${icon(KIND[j.kind][0])}<span>${j.kind === 'bug' ? `New Bug: ${esc(j.title ?? j.meta)}` : `${KIND[j.kind][1]} on <span class="mono">${esc(story.key)}</span> in Jira`}</span></li>`),
@@ -2000,7 +1989,7 @@ const renderReportSide = () => {
     ...(lane && jiraUrl(story.key) ? [`<li class="by-hand">${icon('hand')}<span>Then move <span class="mono">${esc(story.key)}</span> to <b>${esc(lane)}</b> in Jira yourself: the pipeline never moves tickets.</span></li>`] : []),
   ];
   const blockers = locked ? `<div class="alert alert-warn">${icon('alert')}<div><b>Not posted: this is ${esc(story.owner.tester)}'s story now.</b> The draft stays here for reference; archive the story to clear it from your inbox.</div></div>`
-    : story.manualOpen ? `<div class="alert alert-warn">${icon('alert')}<div><b>${plural(story.manualOpen, 'manual case')} without a result.</b> Every case needs a result before the sheet and Jira are updated. <a href="#/${esc(story.key)}/manual">Test ${story.manualOpen > 1 ? 'them' : 'it'} by hand</a>, then redraft.</div></div>`
+    : story.manualOpen ? `<div class="alert alert-warn">${icon('alert')}<div><b>${plural(story.manualOpen, 'manual case')} without a result.</b> Every case needs a result before ${overview.sheetless ? 'the report' : 'the sheet and Jira are updated'}. <a href="#/${esc(story.key)}/manual">Test ${story.manualOpen > 1 ? 'them' : 'it'} by hand</a>, then redraft.</div></div>`
     : story.next.action === 'test' ? `<div class="alert alert-warn">${icon('alert')}<div><b>Not ready to post.</b> ${esc(story.next.label)}. This draft reports the old run; redraft after the tests.</div></div>` : '';
   const pending = fb.length + answered;
   sideEl.innerHTML = `<div class="pane-scroll">
@@ -2021,7 +2010,7 @@ const renderReportSide = () => {
       <ul class="post-list">${lines.join('') || '<li><span></span><span class="muted">Nothing to post.</span></li>'}</ul>
       ${posted ? '' : blockers || `<div style="display:flex;flex-direction:column;gap:6px">
         ${m.cells.some(c => c.needs) ? '<p class="small muted" style="margin:0">A cell that already holds a value keeps it unless you allow overwriting it in the draft.</p>' : ''}
-        <button class="${pending ? '' : 'primary'} big" id="approve" ${busy || open || reportEditing?.key === story.key ? 'disabled' : ''}>${icon('send')} Post to Jira and the sheet</button>
+        <button class="${pending ? '' : 'primary'} big" id="approve" ${busy || open || reportEditing?.key === story.key ? 'disabled' : ''}>${icon('send')} Post to ${jiraAndSheet()}</button>
         ${open ? '<span class="post-note">Posting is possible once no questions are open.</span>' : reportEditing?.key === story.key ? '<span class="post-note">Save or cancel your edit first.</span>' : fb.length ? `<span class="post-note">${plural(fb.length, 'open note')} ${fb.length > 1 ? 'aren\'t' : 'isn\'t'} in this draft yet</span>` : ''}
       </div>`}
       ${posted && lane && jiraUrl(story.key) ? `<a class="button" href="#/${esc(story.key)}">Back to the ticket</a>` : ''}
@@ -2121,7 +2110,7 @@ const postOutcome = (posted) => {
   if (story.report?.at && job.endedAt && story.report.at > job.endedAt && !posted) return '';
   const said = job.result ? `<details class="outcome-text"${posted ? '' : ' open'}><summary>What the run said</summary><div class="md">${markdown(job.result)}</div></details>` : '';
   if (posted) return `<div class="alert alert-ok outcome">${icon('check')}<div><b>Posted ${esc(fmt(job.endedAt))}.</b>${said}</div></div>`;
-  return `<div class="alert alert-bad outcome">${icon('cross')}<div><b>Nothing was posted.</b> The run ${job.state === 'failed' ? 'failed or was stopped' : 'stopped without posting'} (${esc(fmt(job.endedAt))}). Nothing went to Jira or the sheet.${said}</div></div>`;
+  return `<div class="alert alert-bad outcome">${icon('cross')}<div><b>Nothing was posted.</b> The run ${job.state === 'failed' ? 'failed or was stopped' : 'stopped without posting'} (${esc(fmt(job.endedAt))}). Nothing went to ${jiraOrSheet()}.${said}</div></div>`;
 };
 
 // Kept per story in this browser until the redraft starts.
@@ -2293,7 +2282,458 @@ const markdown = (md) => {
   return out.join('\n');
 };
 
-// --- Routing: #/ is the inbox, #/SHOP-123 a ticket, and /run, /manual[/TC01], /report its screens ---
+// --- #/setup: connect Jira, import stories, connect a test environment; #/setup/sheet: the sheet add-on ---
+
+let setup = null; // GET /api/setup
+let setupConn = null; // { jira, sheets }, { error }, or 'checking'
+let setupStream = null;
+// What the tester opened and typed but didn't save yet. The sheet's form keeps its own.
+const freshSetupUi = () => ({ edit: null, server: null, changeServer: false, site: null, tester: null, passed: null, failed: null, rulesOpen: false, url: null, urlError: '', importStatus: null, importOn: null });
+let setupUi = freshSetupUi();
+let sheetForm = { url: '', ranges: '' };
+let sheetToForm = false; // the tester went back from the review to the form
+
+const loadSetup = async () => { setup = await api('/api/setup'); };
+const openSetup = async () => {
+  await loadSetup();
+  if (setup.draft && !sheetForm.url) sheetForm = { url: setup.draft.form.sheetUrl, ranges: setup.draft.form.ranges.join('\n') };
+  if (!setupConn && (viewCase === 'sheet' || setup.missing.length)) checkConnections();
+};
+const closeSetup = () => { if (setupUi.edit || detailEl.dataset.setupJob) setupUi = freshSetupUi(); setupStream?.close(); setupStream = null; delete detailEl.dataset.setupJob; };
+const checkConnections = async () => {
+  setupConn = 'checking'; if (view === 'setup') renderDetail();
+  try { setupConn = await api('/api/setup/connections'); } catch (e) { setupConn = { error: e.message }; }
+  const all = setupConn.jira ?? [], up = all.filter(s => s.status === 'connected');
+  if (!all.some(s => s.name === setupUi.server)) setupUi.server = all.find(s => s.name === setup.current.server)?.name ?? (all.length === 1 ? all[0].name : up.length === 1 ? up[0].name : null);
+  if (view === 'setup') renderDetail();
+};
+const lastJob = (action) => overview.jobs.filter(j => j.action === action).at(-1);
+const runningJob = (action) => overview.jobs.find(j => j.action === action && j.state === 'running');
+// Rebuilds the page around the field the tester is in.
+const drawSetup = (html) => {
+  const el = document.activeElement, id = detailEl.contains(el) ? el.id : '', at = id && el.type === 'text' ? [el.selectionStart, el.selectionEnd] : null;
+  detailEl.innerHTML = html;
+  const next = id && $(id);
+  if (next) { next.focus({ preventScroll: true }); if (at && next.setSelectionRange) next.setSelectionRange(...at); }
+};
+const setupHead = (where) => `
+  <header class="topbar setup-top"><a class="brand" href="#/" aria-label="TestPilot, to the inbox">${logo(18)}<span class="wordmark" aria-hidden="true">Test<span>Pilot</span></span></a>
+    <div class="topbar-right"><span>${where}</span>${overview.tester ? whoChip() : ''}</div></header>`;
+
+const CONN_STATE = { connected: ['ok', 'Connected'], 'sign-in': ['warn', 'Sign in needed'], failed: ['bad', "Can't connect"], missing: ['warn', 'Not added'] };
+const connPill = (status) => `<span class="pill ${CONN_STATE[status][0]}">${CONN_STATE[status][1]}</span>`;
+const saidBy = (job) => job?.result ? `<details class="outcome-text"><summary>What the run said</summary><div class="md">${markdown(job.result)}</div></details>` : '';
+
+// The step to show open: the one the tester chose, else the first that isn't done or skipped.
+const SETUP_SKIP = { 2: 'setup-no-stories', 3: 'setup-no-environment' };
+const setupStep = () => {
+  if (setup.missing.length) return 1;
+  if (runningJob('import-start')) return 2;
+  if (setupUi.edit) return setupUi.edit;
+  if (!overview.listed.length && loadPref(SETUP_SKIP[2], '0') !== '1') return 2;
+  if (!setup.appUrl && loadPref(SETUP_SKIP[3], '0') !== '1') return 3;
+  return 0;
+};
+const setupNext = (skipped = null) => { if (skipped) savePref(SETUP_SKIP[skipped], '1'); setupUi = { ...freshSetupUi(), server: setupUi.server }; renderDetail(); };
+
+const renderSetup = () => {
+  const job = viewCase === 'sheet' ? runningJob('setup-scan') : runningJob('import-start');
+  // The log streams into the page: rebuilding it would start it over.
+  if (job && detailEl.dataset.setupJob === job.id && $('setup-log')) return;
+  setupStream?.close(); setupStream = null; delete detailEl.dataset.setupJob;
+  if (viewCase === 'sheet') return renderSheetSetup(job);
+  const now = setupStep(), host = (url) => url.replace(/^https:\/\//, '');
+  const { listed } = overview, left = overview.adding.length;
+  const step = (n, { title, done, line, action, body, optional }) => {
+    const mark = done && now !== n ? `<span class="setup-step-mark done">${icon('check')}</span>` : `<span class="setup-step-mark${now === n ? ' on' : ''}">${n}</span>`;
+    if (now === n) return `<li class="setup-step on" aria-current="step">${mark}<div class="setup-step-body"><div><h2>${title}</h2><p class="setup-step-lede">${body.lede}</p></div>${body.html}</div></li>`;
+    return `<li class="setup-step">${mark}<div class="setup-step-text"><span class="setup-step-title">${title}${done ? '<span class="sr-only"> (done)</span>' : ''}</span><span class="setup-step-line">${line}</span></div>
+      ${!setup.missing.length && action ? `<button type="button" class="edit-btn" data-step="${n}" aria-label="${action}: ${title}">${action}</button>` : optional ? '<span class="pill">Optional</span>' : ''}</li>`;
+  };
+  drawSetup(`${setupHead(now ? `Setup · step ${now} of 3` : 'Setup')}
+    <div class="setup-page">
+      <div class="setup-main">
+        <div class="setup-intro"><h1>${setup.missing.length ? 'Set up TestPilot' : now ? 'Set up TestPilot' : 'TestPilot is ready'}</h1>
+          <p>${now ? 'Connect Jira and import the stories to test. A test environment is only needed for automated cases.' : `${listed.length ? 'Your stories are in the inbox.' : 'Add stories from the inbox when you have them.'} You can change any of this later.`}</p></div>
+        <ol class="setup-steps">
+          ${step(1, { title: setup.missing.length ? 'Connect Jira' : 'Jira connected', done: !setup.missing.length, action: 'Edit',
+            line: setup.missing.length ? '' : `<span class="mono">${esc(host(setup.current.site))}</span> · ${esc(setup.current.tester)}`,
+            body: now === 1 ? jiraStep() : null })}
+          ${step(2, { title: 'Import stories', done: Boolean(listed.length), action: listed.length ? 'Edit' : 'Add',
+            line: listed.length ? `${plural(listed.length, 'story', 'stories')} in your list${left ? ` · ${left} not imported` : ''}` : 'Add the stories to test, by key or link.',
+            body: now === 2 ? storiesStep(job) : null })}
+          ${step(3, { title: setup.appUrl ? 'Test environment connected' : 'Connect a test environment', done: Boolean(setup.appUrl), action: setup.appUrl ? 'Edit' : 'Connect', optional: true,
+            line: setup.appUrl ? `<span class="mono">${esc(setup.appUrl)}</span>` : 'Lets TestPilot run automated cases on the environment the project tests on, such as QA, Review or Dev. Testing by hand works without it.',
+            body: now === 3 ? environmentStep() : null })}
+        </ol>
+        ${setup.missing.length ? '' : `<div class="buttons"><a class="button big${now ? '' : ' primary'}" href="#/">To the inbox</a></div>`}
+        ${sheetAddon()}
+      </div>
+      ${setupTouches()}
+    </div>`);
+  detailEl.querySelectorAll('[data-step]').forEach(b => b.onclick = () => {
+    setupUi = { ...freshSetupUi(), server: setupUi.server, edit: Number(b.dataset.step) };
+    if (setupUi.edit === 1 && !setupConn && setup.jira?.server !== setup.current.server) checkConnections();
+    renderDetail(); detailEl.querySelector('.setup-step.on input, .setup-step.on select, .setup-step.on button')?.focus();
+  });
+  ({ 1: bindJira, 2: () => bindStories(job), 3: bindEnvironment })[now]?.();
+  bindSheetAddon();
+};
+
+// Step 1: the server and its sign-in, then what the lookup found.
+const jiraFacts = () => setup.jira && !setupUi.changeServer && (setup.missing.length ? !setupUi.server || setup.jira.server === setupUi.server : setup.jira.server === (setupUi.server ?? setup.current.server)) ? setup.jira : null;
+const jiraFields = () => {
+  const facts = jiraFacts(), cur = setup.current;
+  const site = facts.sites.find(s => s.site === (setupUi.site ?? cur.site)) ?? (facts.sites.length === 1 ? facts.sites[0] : null);
+  const statuses = site?.statuses ?? [];
+  const lane = (typed, saved, usual) => typed ?? (saved && (!statuses.length || statuses.includes(saved)) ? saved : statuses.includes(usual) ? usual : '');
+  return { site, statuses, tester: setupUi.tester ?? cur.tester ?? facts.tester ?? '', passed: lane(setupUi.passed, cur.lanes?.passed, 'Next version'), failed: lane(setupUi.failed, cur.lanes?.failed, 'More Work Required') };
+};
+const jiraWhy = (f) => !f.site ? 'Choose the Jira site.' : !f.tester.trim() ? 'Fill in the tester.' : !f.passed || !f.failed ? 'Choose where tested tickets go.' : '';
+const jiraStep = () => {
+  const lookup = runningJob('jira-lookup'), facts = jiraFacts();
+  const back = setup.missing.length ? '' : '<button type="button" class="ghost big" id="step-cancel">Cancel</button>';
+  if (facts && !lookup) {
+    const f = jiraFields(), host = (url) => url.replace(/^https:\/\//, '');
+    const pick = (id, label, value) => `<div class="setup-field"><label for="${id}">${label}</label>
+      ${f.statuses.length ? `<select id="${id}"><option value="">Choose a status</option>${f.statuses.map(n => `<option ${n === value ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select>` : `<input type="text" id="${id}" maxlength="100" autocomplete="off" value="${esc(value)}" placeholder="The status name in Jira">`}</div>`;
+    const why = jiraWhy(f);
+    return { lede: `Signed in through <span class="mono">${esc(facts.server)}</span>. Check what TestPilot found.`, html: `
+      <form id="jira-form" class="setup-step-form">
+        <div class="setup-pair">
+          <div class="setup-field">${facts.sites.length === 1 ? `<span class="setup-label">Jira site</span><span class="setup-value">${esc(host(facts.sites[0].site))}</span>` : `<label for="jira-site">Jira site</label><select id="jira-site"><option value="">Choose the site</option>${facts.sites.map(s => `<option value="${esc(s.site)}" ${s === f.site ? 'selected' : ''}>${esc(host(s.site))}</option>`).join('')}</select>`}</div>
+          <div class="setup-field"><label for="jira-tester">Tester</label><input type="text" id="jira-tester" maxlength="100" autocomplete="off" value="${esc(f.tester)}" aria-describedby="jira-tester-help"><span class="small muted" id="jira-tester-help">${overview.sheetless ? 'As Jira reports should name you.' : 'Exactly as the sheet writes your name.'}</span></div>
+        </div>
+        <fieldset class="setup-rules"><legend>How results are recorded</legend>
+          <p class="small muted">You move tickets in Jira yourself. TestPilot reminds you where each one goes after its report.</p>
+          <div class="setup-pair">${pick('jira-passed', 'Passed tickets go to', f.passed)}${pick('jira-failed', 'Failed or blocked tickets go to', f.failed)}</div>
+          <details class="setup-change" id="jira-rules"${setupUi.rulesOpen ? ' open' : ''}><summary>See all recording rules</summary><div class="md setup-card">${rulesPreview(f)}</div>
+            <p class="small muted">To change the other rules, run <code>/setup</code> in Claude Code.</p></details>
+        </fieldset>
+        <div class="setup-go"><button type="submit" class="primary big" id="jira-save" ${why ? 'disabled' : ''}>Save and continue</button>${back}<span class="small muted" id="jira-why" role="status">${why}</span></div>
+        <div class="setup-links"><button type="button" class="linkish" id="jira-again">Look up again</button><button type="button" class="linkish" id="jira-server">Use another Jira server</button></div>
+      </form>` };
+  }
+  const c = setupConn, chosen = c?.jira?.find(s => s.name === setupUi.server);
+  const signing = runningJob('sign-in'), tried = lastJob('sign-in'), looked = lastJob('jira-lookup');
+  const lede = 'Use the Jira of the company you test for. TestPilot reaches it through Claude Code.';
+  if (lookup) return { lede, html: `<p class="setup-wait" role="status"><span class="running-spin" aria-hidden="true"></span> Looking up the site, your name and the statuses in Jira…</p><div><button type="button" data-stop="${lookup.id}">${icon('stop')} Stop</button></div>` };
+  if (signing) return { lede, html: `<div class="alert alert-info" role="status">${icon('info')}<div><b>Sign in in the browser window that opened.</b> On Atlassian's page, choose the site of the company you test for.
+    ${signing.link ? `<div>No window? <a href="${esc(signing.link)}" target="_blank" rel="noopener">Open the sign-in page</a>.</div>` : ''}<div class="buttons"><button type="button" data-stop="${signing.id}">${icon('stop')} Stop</button></div></div></div>` };
+  if (!c || c === 'checking') return { lede, html: '<p class="setup-wait" role="status"><span class="running-spin" aria-hidden="true"></span> Checking the connections. This takes a few seconds…</p>' };
+  const again = `<button type="button" class="${c.jira?.length ? 'ghost ' : ''}big" id="setup-check">${icon('refresh')} Check again</button>`;
+  if (c.error) return { lede, html: `<div class="alert alert-bad" role="alert">${icon('alert')}<div>${esc(c.error)}.</div></div><div class="setup-go">${again}${back}</div>` };
+  if (!c.jira.length) return { lede, html: `<div class="alert alert-warn">${icon('alert')}<div><b>No Jira server on this machine yet.</b> Run this in a terminal in this project, with your company's name, then check again:
+    <pre>claude mcp add --scope local --transport http atlassian-&lt;company&gt; https://mcp.atlassian.com/v2/mcp</pre></div></div><div class="setup-go">${again}${back}</div>` };
+  const signFailed = tried && chosen && tried.targets?.[0] === chosen.name && chosen.status !== 'connected';
+  const lookFailed = looked?.state === 'failed' && (!setup.jira || looked.startedAt > setup.jira.at);
+  return { lede, html: `
+    <fieldset class="setup-servers"><legend>Jira server</legend>
+      ${c.jira.map(s => `<div class="setup-server"><label><input type="radio" name="setup-server" id="server-${esc(s.name)}" value="${esc(s.name)}" ${s.name === setupUi.server ? 'checked' : ''}><span class="mono">${esc(s.name)}</span></label>${connPill(s.status)}</div>`).join('')}</fieldset>
+    ${signFailed ? `<div class="alert alert-bad" role="alert">${icon('alert')}<div><b>The sign-in didn't finish.</b> Try again, or run this in a terminal in this project:<pre>claude mcp login ${esc(chosen.name)}</pre>Then check again.</div></div>` : ''}
+    ${lookFailed ? `<div class="alert alert-bad" role="alert">${icon('alert')}<div><b>The lookup didn't finish.</b> ${esc(looked.problem ?? 'It failed or was stopped, so nothing changed.')}${saidBy(looked)}</div></div>` : ''}
+    <div class="setup-go">${chosen?.status === 'sign-in' ? `<button type="button" class="primary big" id="jira-sign-in">${icon('external')} Sign in</button>`
+      : `<button type="button" class="primary big" id="jira-look" ${chosen?.status === 'connected' ? '' : 'disabled'}>Continue</button>`}${again}${back}
+      <span class="small muted" role="status">${!chosen ? 'Choose a server.' : chosen.status === 'failed' ? 'Claude Code can\'t reach this server right now.' : chosen.status === 'sign-in' ? 'Opens your browser. Choose the site of the company you test for.' : ''}</span></div>` };
+};
+const rulesPreview = (f) => markdown(setup.rules.replace(/^# .*\n/, '').replace(/^- By hand, after the report:.*$/m, () => `- By hand, after the report: Passed and Passed with remarks → ${f.passed || '…'}, Failed and Blocked → ${f.failed || '…'}`));
+const bindJira = () => {
+  const act = async (path, body) => { try { await post(path, body); await refresh(); } catch (e) { alert(e.message); await refresh(); } };
+  detailEl.querySelectorAll('[data-stop]').forEach(b => b.onclick = () => api(`/api/jobs/${b.dataset.stop}/stop`, { method: 'POST' }));
+  detailEl.querySelectorAll('[name="setup-server"]').forEach(i => i.onchange = () => { setupUi.server = i.value; renderDetail(); });
+  $('setup-check')?.addEventListener('click', checkConnections);
+  $('step-cancel')?.addEventListener('click', () => setupNext());
+  $('jira-sign-in')?.addEventListener('click', (e) => { e.currentTarget.disabled = true; act('/api/setup/sign-in', { server: setupUi.server }); });
+  const look = (e) => { e.currentTarget.disabled = true; const server = setupUi.server ?? setup.jira?.server ?? setup.current.server; setupUi.server = server; setupUi.changeServer = false; act('/api/setup/lookup', { server }); };
+  $('jira-look')?.addEventListener('click', look);
+  $('jira-again')?.addEventListener('click', look);
+  $('jira-server')?.addEventListener('click', () => { setupUi.changeServer = true; checkConnections(); });
+  followJob(runningJob('sign-in'), checkConnections);
+  followJob(runningJob('jira-lookup'), () => { if (view === 'setup') renderDetail(); });
+  const form = $('jira-form');
+  if (!form) return;
+  $('jira-rules').ontoggle = (e) => { setupUi.rulesOpen = e.target.open; };
+  const site = $('jira-site');
+  if (site) site.onchange = () => { Object.assign(setupUi, { site: site.value, passed: null, failed: null }); renderDetail(); };
+  for (const k of ['tester', 'passed', 'failed']) $(`jira-${k}`).oninput = (e) => {
+    setupUi[k] = e.target.value;
+    const f = jiraFields(), why = jiraWhy(f);
+    $('jira-save').disabled = Boolean(why); $('jira-why').textContent = why;
+    $('jira-rules').querySelector('.md').innerHTML = rulesPreview(f);
+  };
+  form.onsubmit = async (e) => {
+    e.preventDefault();
+    const f = jiraFields();
+    try { await post('/api/setup/jira', { at: setup.jira.at, site: f.site.site, tester: f.tester, passed: f.passed, failed: f.failed }); } catch (err) { alert(err.message); return; }
+    await loadOverview(); await loadSetup(); setupNext();
+  };
+};
+
+// Step 2: the stories to add, and the run that collects them.
+const storiesStep = (job) => {
+  const lede = 'Add the stories to test, by key or link.';
+  if (job) return { lede: 'Collecting the stories from Jira. You can leave this page: the run goes on.', html: `
+    <div class="log rundlg-log setup-log" id="setup-log" role="log" aria-label="What the run does"></div><div><button type="button" id="setup-stop">${icon('stop')} Stop</button></div>` };
+  const last = lastJob('import-start'), missed = last && overview.adding.some(e => last.targets.includes(e.key) && e.state === 'failed');
+  return { lede, html: `
+    ${missed ? `<div class="alert alert-bad" role="alert">${icon('alert')}<div><b>Not everything was imported.</b> The stories below are still waiting.${saidBy(last)}</div></div>` : ''}
+    <div id="add-box" class="add-box"></div>
+    <div class="setup-go"><button type="button" class="primary big" id="stories-go">Save and continue</button><span class="small faint" id="stories-why" role="status">More can be added later from the inbox.</span></div>` };
+};
+const bindStories = (job) => {
+  if (job) return followLog(job, async () => { setupUi.edit = null; await refresh(); });
+  drawAdding($('add-box'));
+  const go = $('stories-go'), why = overview.adding.length || collectJob() ? whyNoImport() : '';
+  go.disabled = Boolean(why);
+  if (why) $('stories-why').textContent = why;
+  go.onclick = async () => {
+    // A key still in the field would be lost.
+    if (addText.trim()) { await addStories(addText); return; }
+    if (overview.adding.length) await startImport(); else setupNext(overview.listed.length ? null : 2);
+  };
+};
+const followLog = (job, then) => {
+  detailEl.dataset.setupJob = job.id;
+  $('setup-stop').onclick = () => api(`/api/jobs/${job.id}/stop`, { method: 'POST' });
+  const log = $('setup-log'), source = setupStream = new EventSource(`/api/jobs/${job.id}/events`);
+  source.onmessage = async (m) => {
+    const e = JSON.parse(m.data);
+    log.appendChild(logLine(e)); log.scrollTop = log.scrollHeight;
+    if (e.type === 'end') { source.close(); await then(); }
+  };
+};
+
+// Step 3: the address automated tests run on.
+const environmentStep = () => ({ lede: 'The address TestPilot runs automated cases on, such as QA, Review or Dev. Testing by hand works without it.', html: `
+  <form id="env-form" class="setup-step-form">
+    <div class="setup-field"><label for="env-url">Address of the test environment</label>
+      <input type="text" inputmode="url" id="env-url" autocomplete="off" spellcheck="false" placeholder="https://qa.example.com" value="${esc(setupUi.url ?? setup.appUrl ?? '')}" aria-describedby="env-help" aria-invalid="${Boolean(setupUi.urlError)}">
+      <span class="small ${setupUi.urlError ? 'setup-bad' : 'muted'}" id="env-help" role="status">${setupUi.urlError ? `${esc(setupUi.urlError)}.` : 'Saved as APP_URL in .env.e2e. Your test accounts and AI key stay in that file, outside this page.'}</span></div>
+    <div class="setup-go"><button type="submit" class="primary big">Save</button><button type="button" class="ghost big" id="env-skip">${setup.appUrl ? 'Cancel' : 'Skip for now'}</button></div>
+  </form>` });
+const bindEnvironment = () => {
+  $('env-url').oninput = (e) => { setupUi.url = e.target.value; };
+  $('env-skip').onclick = () => setupNext(setup.appUrl ? null : 3);
+  $('env-form').onsubmit = async (e) => {
+    e.preventDefault();
+    try { await post('/api/setup/environment', { url: $('env-url').value }); } catch (err) { setupUi.urlError = err.message; renderDetail(); $('env-url').focus(); return; }
+    await loadSetup(); setupNext();
+  };
+};
+
+// The add-on, below the steps: a sheet to connect, or what a sync takes from the connected one.
+const sheetAddon = () => {
+  const ready = !setup.missing.length, on = setupUi.importOn ?? Boolean(overview.sheetImport), status = setupUi.importStatus ?? overview.sheetImport?.status ?? '';
+  const statuses = setup.jira?.sites.find(s => s.site === setup.current.site)?.statuses ?? [];
+  const options = [...new Set([...statuses, ...(status ? [status] : [])])];
+  return `<section class="addon" aria-labelledby="addon-title">
+    <div class="addon-head"><div><h2 id="addon-title">Google Sheet add-on</h2><p>For projects that track progress in a sheet. Not part of setup.</p></div><span class="pill${overview.sheetless ? '' : ' ok'}">${overview.sheetless ? 'Optional' : 'Connected'}</span></div>
+    ${overview.sheetless ? `<div class="setup-go">${ready ? '<a class="button" href="#/setup/sheet">Connect a sheet</a>' : '<button type="button" disabled>Connect a sheet</button>'}<span class="small faint">${ready ? 'Can also be connected later, in Settings.' : 'Connect Jira first.'}</span></div>`
+      : `<div class="addon-import">
+        <label class="addon-check"><input type="checkbox" id="import-on" ${on ? 'checked' : ''}><span><b>Import every story assigned to this tester</b><span class="small muted">Each sync reads the sheet, matches the keys in Jira and adds the new stories.</span></span></label>
+        <div class="setup-pair"><div class="setup-field"><span class="setup-label">Tester</span><span class="setup-value">${esc(overview.tester)}</span></div>
+          <div class="setup-field"><label for="import-status">Jira status</label>${options.length ? `<select id="import-status"><option value="">Choose a status</option>${options.map(n => `<option ${n === status ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select>` : `<input type="text" id="import-status" maxlength="100" autocomplete="off" value="${esc(status)}">`}</div></div>
+        <span class="small muted" id="import-said" role="status">${on && !status ? 'Choose the status your tickets have when they\'re ready to test.' : ''}</span></div>
+      <p class="small muted"><a class="ext" href="${esc(setup.current.sheetUrl)}" target="_blank" rel="noopener">Open the sheet${icon('external')}</a> · To change its columns or rules, run <code>/setup</code> in Claude Code.</p>`}
+  </section>`;
+};
+const bindSheetAddon = () => {
+  const box = $('import-on'), status = $('import-status');
+  if (!box) return;
+  const save = async () => {
+    Object.assign(setupUi, { importOn: box.checked, importStatus: status.value });
+    const said = $('import-said');
+    if (box.checked && !status.value.trim()) { said.textContent = 'Choose the status your tickets have when they\'re ready to test.'; return; }
+    try { await post('/api/setup/sheet-import', { on: box.checked, status: status.value }); await loadOverview(); setupUi.importOn = null; said.textContent = box.checked ? 'Saved. The next sync adds them.' : 'Saved.'; } catch (e) { said.textContent = `${e.message}.`; }
+  };
+  box.onchange = save; status.onchange = save;
+};
+
+const setupTouches = () => {
+  const block = (title, rows) => `<div class="touch"><h3>${title}</h3><dl>${rows.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('')}</dl></div>`;
+  return `<aside class="setup-side"><h2>What TestPilot reads and writes</h2><div class="touches">
+    ${block('Jira', [['Reads', 'Stories in your list, with their acceptance criteria and attachments'], ['Writes', 'A comment on a story, or a new Bug linked to it, only on Post']])}
+    ${block('Test environment', [['Runs', 'The test files prepared for your stories'], ['Uses', 'The test accounts you list in <code>e2e.config.ts</code>']])}
+    ${overview.sheetless ? '' : block('Google Sheet', [['Reads', 'The rows of your stories, and the recording rules'], ['Writes', 'Results, only on Post, and your name on a row you collect']])}
+  </div><p>Nothing is written to Jira until you review and post the report.</p></aside>`;
+};
+
+// --- #/setup/sheet: the link, a scan that drafts the columns and rules, and their review ------------
+
+// The tester's changes to the draft, kept in this browser. A new draft holds the applied ones, so only
+// the tester stays.
+const setupEdits = () => {
+  let e = null;
+  try { e = JSON.parse(localStorage.getItem('setup-edits')); } catch { /* storage unavailable */ }
+  const { draft } = setup;
+  if (e?.scannedAt !== draft.scannedAt) {
+    // The sheet may write the name differently than Jira: take the sheet's when it's clearly the same person.
+    const mine = overview.tester?.toLowerCase(), same = draft.testers.find(t => t.toLowerCase() === mine) ?? draft.testers.find(t => t.toLowerCase() === mine?.split(' ')[0]);
+    e = { scannedAt: draft.scannedAt, tester: e?.tester || same || '', columns: {}, comments: {}, answers: {} };
+  }
+  return e;
+};
+const setSetupEdits = (change) => {
+  const e = setupEdits(); change(e);
+  try { localStorage.setItem('setup-edits', JSON.stringify(e)); } catch { /* storage unavailable */ }
+  drawSetupSave();
+};
+const setupCorrections = (e = setupEdits()) => ({
+  columns: Object.entries(e.columns).map(([k, header]) => { const [tab, field] = JSON.parse(k); return { tab, field, header: header || null }; }),
+  comments: Object.entries(e.comments).filter(([, c]) => c.trim()).map(([section, comment]) => ({ section, comment: comment.trim() })),
+  answers: Object.entries(e.answers).filter(([, a]) => a?.trim()).map(([question, answer]) => ({ question, answer: answer.trim() })),
+});
+
+const SHEET_LINK = /^https:\/\/docs\.google\.com\/spreadsheets\/(?:u\/\d+\/)?d\/[A-Za-z0-9_-]{10,}(?:[/?#]|$)/;
+const sheetPage = (title, lede, body) => drawSetup(`${setupHead('Google Sheet add-on')}<div class="main-body narrow setup"><a class="small" href="#/setup">Back to the setup</a><h1>${title}</h1><p class="lede">${lede}</p>${body}</div>`);
+// The last scan when it didn't give a new draft: shown above the screen it was started from.
+const scanFailure = () => {
+  const job = lastJob('setup-scan');
+  if (job?.state !== 'failed' || setup.draft?.scannedAt > job.startedAt) return '';
+  return `<div class="alert alert-bad" role="alert">${icon('alert')}<div><b>Reading the sheet didn't finish.</b> It failed or was stopped, so nothing changed.${saidBy(job)}</div></div>`;
+};
+const startSetupScan = async (body) => { try { await post('/api/setup/scan', body); sheetToForm = false; await refresh(); } catch (e) { alert(e.message); } };
+
+const renderSheetSetup = (job) => {
+  if (setup.missing.length) return sheetPage('Connect a sheet', 'Connect Jira first: the sheet builds on it.', '<div><a class="button primary big" href="#/setup">To the setup</a></div>');
+  if (!overview.sheetless) return sheetPage('Sheet connected', 'TestPilot follows its columns and recording rules.', `
+    <section class="next done"><h2>${icon('check')} ${esc(setup.current.sheetTabs.join(', ') || 'Your sheet')}</h2><p class="why">Stories you already have get their sheet row on the next sync. In the setup you choose whether a sync also adds the stories on your name.</p>
+      <div class="buttons"><a class="button primary big" href="#/setup">Back to the setup</a><a class="button big" href="${esc(setup.current.sheetUrl)}" target="_blank" rel="noopener">${icon('external')} Open the sheet</a></div></section>
+    <p class="small muted">To change the columns or rules, run <code>/setup</code> in Claude Code.</p>`);
+  if (job) {
+    sheetPage(esc(job.title), 'It only reads, and saves nothing yet. You can leave this page: the run goes on.', `
+      <div class="log rundlg-log setup-log" id="setup-log" role="log" aria-label="What the run does"></div><div><button type="button" id="setup-stop">${icon('stop')} Stop</button></div>`);
+    return followLog(job, refresh);
+  }
+  if (setup.draft && !sheetToForm) return renderSheetReview();
+  const c = setupConn, sheets = c?.sheets;
+  sheetPage('Connect a sheet', 'TestPilot reads the sheet and proposes which columns and rules to use. You review them before anything is saved.', `
+    ${scanFailure()}
+    <form id="setup-form" class="setup-form">
+      <div class="setup-field"><label for="setup-url">Sheet link</label>
+        <input type="text" inputmode="url" id="setup-url" autocomplete="off" spellcheck="false" placeholder="https://docs.google.com/spreadsheets/d/…" value="${esc(sheetForm.url)}" aria-describedby="setup-why"></div>
+      <div class="setup-field"><label for="setup-ranges">Tabs that explain how to record results <span class="muted">(optional)</span></label>
+        <textarea id="setup-ranges" rows="3" placeholder="How to test&#10;'Charters'!A1:H30" aria-describedby="setup-ranges-help">${esc(sheetForm.ranges)}</textarea>
+        <span class="small muted" id="setup-ranges-help">One tab or range per line. Leave it empty to let TestPilot find them.</span></div>
+      <div class="setup-server"><span>Google Sheets</span>${!c || c === 'checking' ? '<span class="small muted" role="status">Checking…</span>' : c.error ? `<span class="small setup-bad">${esc(c.error)}</span>` : connPill(sheets)}<button type="button" class="small-btn quiet" id="setup-check">${icon('refresh')} Check again</button></div>
+      ${sheets && sheets !== 'connected' ? `<p class="small muted">${sheets === 'missing' ? 'Add the Google Sheets connector on claude.ai (Settings &gt; Connectors), with an account that can edit your sheet.' : 'Run <code>/mcp</code> in Claude Code, select Google Sheets and sign in with an account that can edit your sheet.'}</p>` : ''}
+      <div class="setup-go"><button type="submit" class="primary big" id="setup-go">${icon('review')} Read the sheet</button><span class="small muted" id="setup-why" role="status"></span></div>
+      ${setup.draft ? '<div><button type="button" class="linkish" id="setup-review">Back to the review</button></div>' : ''}
+    </form>`);
+  const check = () => {
+    const url = sheetForm.url.trim(), valid = SHEET_LINK.test(url);
+    const why = url && !valid ? 'That isn\'t a Google Sheets link. Copy it from the address bar of the sheet.' : !url ? 'Paste the link of the sheet.' : sheets !== 'connected' ? 'Google Sheets isn\'t connected yet.' : '';
+    $('setup-url').setAttribute('aria-invalid', String(Boolean(url) && !valid));
+    $('setup-why').textContent = why; $('setup-go').disabled = Boolean(why);
+  };
+  $('setup-url').oninput = (e) => { sheetForm.url = e.target.value; check(); };
+  $('setup-ranges').oninput = (e) => { sheetForm.ranges = e.target.value; };
+  $('setup-check').onclick = checkConnections;
+  $('setup-review')?.addEventListener('click', () => { sheetToForm = false; render(); });
+  $('setup-form').onsubmit = (e) => { e.preventDefault(); startSetupScan({ sheetUrl: sheetForm.url, ranges: sheetForm.ranges.split('\n') }); };
+  check();
+};
+
+const FIELD_LABEL = { storyKey: 'Story key', caseId: 'Case id', testData: 'Test data', expected: 'Expected result', neverWrite: 'Never written', skip: 'Skip rows by',
+  'result.state': 'Result: state', 'result.date': 'Result: date', 'result.tester': 'Result: tester', 'result.notes': 'Result: notes', 'result.defect': 'Result: defect' };
+const fieldLabel = (f) => FIELD_LABEL[f] ?? f.replace(/^result\./, 'Result: ').replace(/([a-z])([A-Z])/g, '$1 $2').replace(/^./, c => c.toUpperCase());
+// A tab's mapping as rows: field, header, and what comes with it. The same order as the draft.
+const setupColumns = (columns) => Object.entries(columns).flatMap(([field, v]) =>
+  field === 'result' ? Object.entries(v ?? {}).map(([f, h]) => ({ field: `result.${f}`, header: h ?? '' }))
+  : field === 'neverWrite' ? []
+  : field === 'skip' ? [{ field, header: v?.column ?? '', extra: v?.testWhen ? `Tested when it says "${v.testWhen}"` : '' }]
+  : [{ field, header: v ?? '' }]);
+// context.md in its parts: the title block, then one per "## " heading.
+const ruleSections = (md) => md.split(/^(?=## )/m).map(part => {
+  const m = part.match(/^## (.*)\n?([\s\S]*)$/);
+  return m ? { title: m[1].trim(), body: m[2] } : { title: null, body: part };
+});
+const withProposed = (html) => html.replace(/(<b>|<code>)?\(proposed\)(<\/b>|<\/code>)?/gi, '<span class="pill warn">Proposed</span>');
+const changeBox = (section, e) => {
+  const value = e.comments[section] ?? '';
+  return `<details class="setup-change"${value ? ' open' : ''}><summary>Change this</summary>
+    <textarea class="answer" rows="2" data-comment="${esc(section)}" aria-label="What should change in ${esc(section)}?" placeholder="What should change?">${esc(value)}</textarea></details>`;
+};
+
+const renderSheetReview = () => {
+  const d = setup.draft, e = setupEdits();
+  const wrong = new Set(d.columnProblems.map(p => JSON.stringify([p.tab, p.field])));
+  sheetPage('Review the sheet', `Read ${esc(fmt(d.scannedAt))} from <a href="${esc(d.form.sheetUrl)}" target="_blank" rel="noopener">your sheet</a>. Nothing is saved yet.`, `
+    ${scanFailure()}
+    ${d.outdated ? `<div class="alert alert-warn">${icon('alert')}<div><b>The setup changed since this draft was made.</b> Make a new one before you save.<div class="buttons"><button type="button" data-setup-form>Back to the form</button></div></div></div>` : ''}
+    ${d.notes ? `<div class="alert alert-info">${icon('info')}<div>${inline(d.notes)}</div></div>` : ''}
+    <section aria-labelledby="setup-who"><div class="sec-head"><h2 id="setup-who">Tester</h2></div>
+      <div class="setup-card">
+        <div class="setup-field"><label for="setup-tester">Your name in the sheet</label>
+          <input type="text" id="setup-tester" list="setup-testers" autocomplete="off" maxlength="100" value="${esc(e.tester)}" aria-describedby="setup-tester-help">
+          <datalist id="setup-testers">${d.testers.map(t => `<option value="${esc(t)}"></option>`).join('')}</datalist>
+          ${d.testers.length ? `<div class="chips" role="group" aria-label="Names in the sheet">${d.testers.slice(0, 12).map(t => `<button type="button" class="chip" data-tester="${esc(t)}">${esc(t)}</button>`).join('')}</div>` : ''}
+          <span class="small muted" id="setup-tester-help">Exactly as the sheet writes it. Jira reports use it too.</span></div>
+      </div></section>
+    ${d.openQuestions.length ? `<section aria-labelledby="setup-questions-title"><div class="sec-head"><h2 id="setup-questions-title">Open questions</h2><span class="small faint">${plural(d.openQuestions.length, 'question')}</span></div>
+      <div class="questions-list" id="setup-questions">${d.openQuestions.map((q, i) => questionCard(q, i, e.answers[qText(q)] ?? '')).join('')}</div></section>` : ''}
+    <section aria-labelledby="setup-columns"><div class="sec-head"><h2 id="setup-columns">Columns</h2><span class="small muted">Which header holds what</span></div>
+      ${d.config.sheet.tabs.map(tab => `<div class="setup-card"><h3>${esc(tab.title)}</h3>
+        <div class="setup-map">${setupColumns(tab.columns).map(({ field, header, extra }) => {
+          const id = JSON.stringify([tab.title, field]), value = e.columns[id] ?? header;
+          const options = [...new Set([...d.headers[tab.title].filter(h => h.trim()), ...(header ? [header] : [])])];
+          return `<label class="setup-col"><span>${esc(fieldLabel(field))}${extra ? `<span class="small muted">${esc(extra)}</span>` : ''}${wrong.has(id) ? `<span class="small setup-bad">"${esc(header)}" isn't in this tab</span>` : ''}</span>
+            <select data-col="${esc(id)}" data-was="${esc(header)}"><option value="">Not in the sheet</option>${options.map(h => `<option value="${esc(h)}" ${h === value ? 'selected' : ''}>${esc(h)}</option>`).join('')}</select></label>`;
+        }).join('')}</div>
+        ${tab.columns.neverWrite?.length ? `<p class="small muted">Never written: ${esc(tab.columns.neverWrite.join(', '))}</p>` : ''}
+        ${d.columnProblems.some(p => p.tab === tab.title && p.field === 'neverWrite') ? '<p class="small setup-bad">A column that is never written isn\'t in this tab: say below what it should be.</p>' : ''}
+        ${changeBox(`Columns of ${tab.title}`, e)}</div>`).join('')}</section>
+    <section aria-labelledby="setup-rules"><div class="sec-head"><h2 id="setup-rules">Recording rules</h2><span class="small muted">"Proposed" means the sheet doesn't say it</span></div>
+      <div class="setup-card"><h3>Read as instructions</h3>
+        ${d.config.instructions.ranges.length ? `<ul class="plain">${d.config.instructions.ranges.map(x => `<li><code>${esc(x)}</code></li>`).join('')}</ul>` : '<p class="small muted">No instructions found in the sheet: every rule below is a proposal.</p>'}
+        ${changeBox('Instruction ranges', e)}</div>
+      ${ruleSections(d.contextMd).filter(s => s.title).map(s => `<div class="setup-card"><h3>${withProposed(inline(s.title))}</h3><div class="md">${withProposed(markdown(s.body))}</div>${changeBox(s.title, e)}</div>`).join('')}</section>
+    <section class="next" id="setup-save" aria-label="Save the setup"></section>`);
+  const tester = $('setup-tester');
+  tester.oninput = () => setSetupEdits(x => { x.tester = tester.value; });
+  detailEl.querySelectorAll('[data-tester]').forEach(b => b.onclick = () => { tester.value = b.dataset.tester; tester.oninput(); });
+  detailEl.querySelectorAll('[data-col]').forEach(s => s.onchange = () => setSetupEdits(x => { if (s.value === s.dataset.was) delete x.columns[s.dataset.col]; else x.columns[s.dataset.col] = s.value; }));
+  detailEl.querySelectorAll('[data-comment]').forEach(t => t.oninput = () => setSetupEdits(x => { x.comments[t.dataset.comment] = t.value; }));
+  detailEl.querySelectorAll('[data-setup-form]').forEach(b => b.onclick = setupBackToForm);
+  if (d.openQuestions.length) bindQuestions($('setup-questions'), d.openQuestions, () => setupEdits().answers, (all) => setSetupEdits(x => { x.answers = all; }), () => {});
+  drawSetupSave();
+};
+const setupBackToForm = () => { sheetToForm = true; render(); };
+
+const drawSetupSave = () => {
+  const box = $('setup-save');
+  if (!box) return;
+  const d = setup.draft, e = setupEdits(), c = setupCorrections(e);
+  const n = c.columns.length + c.comments.length + c.answers.length;
+  const busy = overview.jobs.some(j => j.state === 'running' && ![QA_JOB, 'LOOKUP', 'SIGN-IN'].includes(j.key));
+  const proposed = /\(proposed\)/i.test(d.contextMd);
+  const why = d.outdated ? 'Make a new draft first.' : n ? 'Apply your changes first.' : d.openQuestions.length ? 'Answer the open questions first.'
+    : d.columnProblems.length ? 'Correct the columns that aren\'t in the sheet first.' : !e.tester.trim() ? 'Choose the tester first.' : busy ? 'Wait for the run to finish.' : '';
+  // Redrawn while the tester types: only when something changed, so the buttons keep their focus.
+  const key = JSON.stringify([n, why, busy]);
+  if (box.dataset.state === key) return;
+  box.dataset.state = key;
+  box.innerHTML = `
+    <h2>${n ? `${plural(n, 'change')} to apply` : why ? 'Not ready to save yet' : 'Ready to save'}</h2>
+    <p class="why" role="status">${n ? 'Your changes go into the columns and the rules together, so the sheet is read once more.' : why ? esc(why) : `Later runs follow this setup.${proposed ? ' Saving accepts the proposed rules.' : ''}`}</p>
+    <div class="buttons">
+      ${n ? `<button type="button" class="primary big" id="setup-apply" ${busy ? 'disabled' : ''}>${icon('refresh')} Apply ${plural(n, 'change')}</button>` : ''}
+      <button type="button" class="${n ? '' : 'primary '}big" id="setup-save-go" ${why ? 'disabled' : ''}>${icon('check')} Connect the sheet</button>
+      <button type="button" class="ghost big" id="setup-back">Back to the form</button></div>`;
+  $('setup-back').onclick = setupBackToForm;
+  const apply = $('setup-apply');
+  if (apply) apply.onclick = () => startSetupScan({ scannedAt: d.scannedAt, corrections: setupCorrections() });
+  $('setup-save-go').onclick = async () => {
+    const { tester } = setupEdits();
+    try {
+      await post('/api/setup/save', { scannedAt: d.scannedAt, tester });
+      try { localStorage.removeItem('setup-edits'); } catch { /* storage unavailable */ }
+      await refresh();
+    } catch (err) { alert(err.message); }
+  };
+};
+
+// --- Routing: #/ is the inbox, #/setup the setup (and /sheet its add-on), #/SHOP-123 a ticket, and /run, /manual[/TC01], /report its screens ---
 
 const loadOverview = async () => { overview = await api('/api/overview'); renderNotice(); renderFooter(); };
 const loadStory = async (key) => {
@@ -2306,11 +2746,13 @@ const loadStory = async (key) => {
 };
 const render = () => {
   document.body.classList.toggle('has-story', Boolean(story) && !story.notCollected);
-  document.body.classList.toggle('story-view', Boolean(story));
+  document.body.classList.toggle('setup-view', view === 'setup');
+  document.body.classList.toggle('story-view', Boolean(story) || view === 'setup');
   renderInbox(); renderDetail(); renderSide();
 };
 const parseHash = () => {
   const [key, screen, id] = location.hash.replace(/^#\/?/, '').split('/');
+  if (key === 'setup') return { key: null, view: 'setup', caseId: screen === 'sheet' ? 'sheet' : null };
   return { key: key || null, view: ['run', 'manual', 'report'].includes(screen) ? screen : 'overview', caseId: screen === 'manual' ? decodeURIComponent(id ?? '') || null : null };
 };
 const route = async () => {
@@ -2320,9 +2762,10 @@ const route = async () => {
   view = h.view; viewCase = h.caseId;
   if (!overview) await loadOverview();
   await loadStory(h.key);
+  if (view === 'setup') await openSetup(); else closeSetup();
   render();
 };
-const refresh = async () => { await loadOverview(); await loadStory(story?.key); render(); };
+const refresh = async () => { await loadOverview(); await loadStory(story?.key); if (view === 'setup') await loadSetup(); render(); };
 window.addEventListener('hashchange', route);
 // Keep the panes current while jobs run; leave a streaming log alone.
 setInterval(async () => {
@@ -2330,7 +2773,7 @@ setInterval(async () => {
   const before = JSON.stringify(overview?.jobs);
   await loadOverview();
   const streaming = view === 'run' || (view === 'overview' && sideTab === 'activity');
-  if (JSON.stringify(overview.jobs) !== before) { if (streaming) renderInbox(); else { await loadStory(story?.key); render(); } }
+  if (JSON.stringify(overview.jobs) !== before) { if (streaming) renderInbox(); else { await loadStory(story?.key); if (view === 'setup') await loadSetup(); render(); } }
 }, 5000);
 
 // Keys: / searches the inbox, [ and ] fold it to the rail and back; the manual runner adds its own.

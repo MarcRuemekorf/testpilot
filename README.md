@@ -11,6 +11,7 @@ in Jira.
   recorded results.
 - **Follows your sheet's own rules**: `/setup` reads how the team records
   results (columns, states, colours, dropdowns) and every stage keeps to it.
+  No test sheet? It works from Jira alone.
 - **Nothing is written without your OK**: you review each plan, and the
   sheet updates and Jira posts are shown as a draft before anything is
   posted.
@@ -27,13 +28,14 @@ TestPilot collects acceptance criteria from Jira and test cases from a
 Google Sheet, turns them into [e2e](https://e2e.com) tests, runs those
 tests against your app, records the results in the sheet the way the
 sheet's own instructions say, and reports the defects it finds back to
-Jira.
+Jira. The sheet is optional: without one, stories and cases come from Jira,
+and results stay in TestPilot.
 
 ```mermaid
 flowchart LR
     S[(Google Sheet)] --> SU["/setup (once)"]
     SU -->|context.md| C
-    T([Tester + topic]) --> C
+    T([Story keys]) --> C
     J[(Jira story)] --> C
     S --> C
     C["/collect"] -->|source.md| P["/prepare"]
@@ -46,13 +48,12 @@ flowchart LR
 
 Each stage is a [Claude Code skill](https://code.claude.com/docs/en/skills).
 The stages hand off through files in `test-cases/<STORY-KEY>/`, so you can
-inspect any stage, edit its output, or rerun it on its own. Work happens in
-a **session**: one tester testing one topic.
+inspect any stage, edit its output, or rerun it on its own.
 
 | Stage | What it does |
 | --- | --- |
-| `/setup` (once per sheet) | Learns the sheet's columns and recording rules |
-| `/collect` | Starts a session and saves each story's criteria and sheet rows |
+| `/setup` (once) | Connects Jira, and learns the sheet's columns and recording rules |
+| `/collect` | Adds stories to your list and saves their criteria and sheet rows |
 | `/prepare` | Writes a reviewed test plan, with open questions instead of guesses |
 | `/test` | Writes and runs the e2e tests, and sorts every failure |
 | `/report` | Records every result in the sheet, and posts defects to Jira |
@@ -69,20 +70,20 @@ Made by [Marc Ruemekorf](https://github.com/MarcRuemekorf).
 In a Claude Code session in this directory:
 
 ```text
-/setup https://docs.google.com/spreadsheets/d/<id>/edit "How to test"
-/collect tester:Anna topic:Checkout
+/setup https://docs.google.com/spreadsheets/d/<id>/edit "How to test"   # or: /setup no-sheet
+/collect SHOP-123 SHOP-130
 /prepare
 /test
 /report
 ```
 
-`/setup` is needed once per sheet. After that, a session starts with
-`/collect`. Without story keys, each stage works on every story in the
-session. Give keys to work on specific stories: `/collect SHOP-123
-tester:Anna topic:Checkout`, then `/test SHOP-123`.
+`/setup` is needed once, or use **Set up TestPilot** in the local UI.
+After that, add stories with `/collect`, by key or Jira link. Without
+story keys, each stage works on every story in your list. Give keys to work
+on specific stories: `/test SHOP-123`.
 
-You can also ask in plain words, such as "collect everything Anna tests
-for checkout". The first three skills start from a request like that.
+You can also ask in plain words, such as "collect SHOP-123 and prepare it".
+The first three skills start from a request like that.
 The report skill only runs when you type its command.
 
 Prefer buttons? Open the local UI:
@@ -101,7 +102,7 @@ npm run rerun SHOP-123
 ## Installation
 
 You need Node.js, [Claude Code](https://code.claude.com), access to the
-Jira site, and a Google account that can edit the test-case sheet.
+Jira site, and, if you use a test sheet, a Google account that can edit it.
 
 1. **Install dependencies**: `npm install`.
 
@@ -117,7 +118,7 @@ Jira site, and a Google account that can edit the test-case sheet.
    each server only reaches its own company's Jira. `/setup` records which
    server belongs to each sheet, and the pipeline never uses another.
 
-3. **Connect Google Sheets**: the Google Sheets connector on claude.ai
+3. **Connect Google Sheets** (skip this without a sheet): the Google Sheets connector on claude.ai
    (Settings > Connectors), with a Google account that can edit your sheet.
    For Google's own Sheets server instead, see
    [docs/pipeline.md](docs/pipeline.md#connections).

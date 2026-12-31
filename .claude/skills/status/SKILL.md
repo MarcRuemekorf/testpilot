@@ -1,6 +1,6 @@
 ---
 name: status
-description: Shows where the TestPilot pipeline stands - the setup, the current session, which stage each story has reached (collected, prepared, tested, reported) from the files in test-cases/, what is out of date, the open questions from every cases.json gathered in one list, the sheet to-dos, mismatches between the sheet's results and the stories' Jira statuses, and the next command to run. Read-only: it writes nothing. Use when asked where things stand, where we left off, what is next, or what is still open.
+description: Shows where the TestPilot pipeline stands - the setup, the list of stories, which stage each story has reached (collected, prepared, tested, reported) from the files in test-cases/, what is out of date, the open questions from every cases.json gathered in one list, the sheet to-dos, mismatches between the sheet's results and the stories' Jira statuses, and the next command to run. Read-only: it writes nothing. Use when asked where things stand, where we left off, what is next, or what is still open.
 argument-hint: "[STORY-KEY...] | all"
 ---
 
@@ -10,7 +10,7 @@ Shows where the pipeline stands, so work can continue in a new chat. The
 state lives in files, not in a conversation:
 
 - `test-cases/config.json`: the setup (`jira`, `tester`, `sheet`) and the
-  current `session`
+  list of `stories`
 - `test-cases/<KEY>/`: one folder per story, holding each stage's output
 
 This skill only **reads**: those files, plus (step 6) the stories' sheet
@@ -19,8 +19,8 @@ status: the tester moves tickets by hand (step 6 lists which and where to).
 To act on what it shows, the user runs the stage it suggests.
 
 **Which stories**: the keys given as arguments. With none, every story in
-`session.stories`, plus story folders that aren't in the session (from an
-earlier session), listed separately. With `all`, every row with a test
+`stories`, plus story folders that aren't in that list, listed
+separately. With `all`, every row with a test
 result in the sheet, for the sheet-vs-Jira check only (step 6).
 Folders in `test-cases/.archive/` are archived by the tester: leave them
 out.
@@ -32,6 +32,23 @@ suggest archiving them in the TestPilot UI, or, once agreed with that
 tester, taking the row over with Collect on the story's page there.
 Never suggest testing,
 reporting or moving them.
+
+**Without a sheet** (no `sheet`, or `"sheet": null`, in `config.json`), that is a complete
+setup. Say "no sheet linked" in the setup line, skip "Not yours" and step 5,
+and read no sheet. In step 6, compare Jira with the story folders instead:
+the result is `row.sheetState` in `results.json` (leave out stories without
+a `row`, or with ids in `row.pending`), and the Test date is the latest of
+`runAt` and the `at` of its manual results and verdicts. Entering QA Testing
+after that moment, time included, means ready for a retest. The checks and
+lanes stay the same, except the one on the sheet's own Jira column. With
+`all`, check every story folder. Head the table "Results vs Jira". A story
+whose `report.md` is newer than its results and posts nothing, without open
+questions, is reported: nothing is left to record.
+
+**Reported early**: with `test-cases/<KEY>/.report-early.json`, a Failed
+result, and nothing tested after its `at`, the tester stopped testing the
+story. Don't list its open cases or a newer plan as work: the next step is
+`/report`, or none when it's posted.
 
 **No retest needed**: a story in `test-cases/.noretest.json` came back to
 QA Testing, and the tester decided in the TestPilot UI that it needs no
@@ -49,8 +66,9 @@ its other sheet-vs-Jira flags: the tester accepted the lane Jira gave it.
      `/mcp`, then run `/setup`.
    - No `tester`: run `/setup`.
    Otherwise, one line: the sheet title, the Jira site, the tester.
-2. **Session.** The topic, the tester, when it started, and its stories.
-   With no session: say so, and suggest `/collect topic:<topic>`.
+2. **Stories.** How many are in the list. With none: say so, and suggest
+   `/collect <STORY-KEY>`. An older `config.json` keeps them in
+   `session.stories`.
 3. **Stage per story**, from the files in its folder:
 
    | Files present | Stage | Next |
@@ -110,16 +128,18 @@ its other sheet-vs-Jira flags: the tester accepted the lane Jira gave it.
 
    **To move in Jira.** The tester moves a ticket by hand once its result
    is in the sheet (`context.md`, "Moving the ticket"). Check every row
-   of `session.tester` in the sheet that has a result, not only the
-   session's stories (one `searchJiraIssuesUsingJql` call with `key in
+   of the tester (`tester` in `config.json`) in the sheet that has a
+   result, not only the stories in the list (one `searchJiraIssuesUsingJql` call with `key in
    (...)`, fields `status` and `changelog`), and list each row still in
-   the testing lane (QA Testing) with the lane it goes to:
+   the testing lane (QA Testing) with the lane it goes to. The lanes are
+   `jira.lanes` in `config.json`; without it, `passed` is "Next version"
+   and `failed` is "More Work Required":
 
    | Sheet result | Move to |
    | --- | --- |
-   | Passed, Passed with remarks | Next version |
-   | Failed | More Work Required |
-   | Blocked | More Work Required |
+   | Passed, Passed with remarks | the `passed` lane |
+   | Failed | the `failed` lane |
+   | Blocked | the `failed` lane |
 
    Use the changelog to tell a ticket that was never moved from one that
    came back: when it entered QA Testing **after** the sheet's Test date,
@@ -138,15 +158,15 @@ its other sheet-vs-Jira flags: the tester accepted the lane Jira gave it.
 
    | Sheet result | Jira status | Flag |
    | --- | --- | --- |
-   | Passed | More Work Required, or another lane before testing | contradiction: the sheet says it holds, Jira says it needs work |
+   | Passed | the `failed` lane, or another lane before testing | contradiction: the sheet says it holds, Jira says it needs work |
    | Failed, Blocked or Not testable | back in QA Testing after the sheet's Test date | ready for a retest |
-   | anything but Passed | Next version or Done | moved on without a pass in the sheet |
+   | anything but Passed | the `passed` lane, or a status in the Done category | moved on without a pass in the sheet |
    | any | differs from the sheet's own Jira-status column, when the tab has one | the sheet's Jira column lags behind |
 
    With `all`, rows of other testers get the same checks; name whose row
-   it is when the Tester isn't `session.tester`: the tester can only flag
+   it is when the Tester isn't `tester`: the tester can only flag
    those, not move them.
-7. **Next step**: the one command that moves the session forward, usually
+7. **Next step**: the one command that moves the work forward, usually
    the earliest stage that some story still needs. Mention stories that
    will be skipped by it and why (for example, no `cases.json`). When open
    questions block `/test` (missing test data, unknown start paths or
@@ -158,7 +178,7 @@ Keep it short enough to read at a glance:
 
 ```markdown
 **Setup**: <sheet title> · Jira <site> · tester <name>
-**Session**: topic <topic>, started <date>, <n> stories
+**Stories**: <n> in the list
 
 | Story | Stage | Details |
 | --- | --- | --- |

@@ -1,6 +1,6 @@
 ---
 name: report
-description: Records every test result in the Google Sheet following the sheet's own recording rules (test-cases/context.md), and reports the app defects found by the test skill (test-cases/<STORY-KEY>/results.json) to Jira, credited to the session's tester and topic, either as one comment on the parent story (failures within the story's acceptance criteria while it is still open) or as new Bug issues linked to the story (out-of-scope failures, regressions, or a story already Done). Drafts everything first and posts only after the user confirms.
+description: Records every test result in the Google Sheet following the sheet's own recording rules (test-cases/context.md), and reports the app defects found by the test skill (test-cases/<STORY-KEY>/results.json) to Jira, credited to the tester, either as one comment on the parent story (failures within the story's acceptance criteria while it is still open) or as new Bug issues linked to the story (out-of-scope failures, regressions, or a story already Done). Drafts everything first and posts only after the user confirms.
 argument-hint: "[STORY-KEY...]"
 disable-model-invocation: true
 ---
@@ -10,11 +10,11 @@ disable-model-invocation: true
 Last stage of the TestPilot pipeline (collect → prepare → test → **report**).
 
 **Which stories**: the keys given as arguments. With none, use every story
-in `session.stories` from `test-cases/config.json` that has a
+in `stories` from `test-cases/config.json` that has a
 `results.json`, except stories whose `report.md` ends with a "Skipped"
 section: the tester decided they need no report (the reason is in that
 section). Name them, and report one only when its key is given. With no
-keys and no session, ask. Draft all of them first,
+keys and an empty list, ask. Draft all of them first,
 then confirm them all together, so the user reviews everything that will
 be posted in one pass.
 
@@ -50,6 +50,17 @@ It has two outputs, drafted together and confirmed once:
 - **The Google Sheet**: every result, recorded the way `test-cases/context.md`
   says (section 4b).
 
+**Without a sheet** (`"sheet": null` in `config.json`), Jira is the only
+output. Load no Sheets tools, and skip step 0, "For the sheet" in step 1,
+all of step 4b except its **Decisions** (limits on what was checked go
+briefly into the Jira post), part 2 of step 5, and `recordedInSheet` in
+step 6. `report.md` has no `## Sheet` section, and `cells` in `report.json`
+is empty. "The ticket's combined `row.sheetState`" is the story's result.
+When nothing goes to Jira either (say, every case passed and `context.md`
+has no `## Jira` rule for that), still write `report.md` with the results
+in short, and `nothingToPost` with the reason: the story is then done.
+Open questions still go under `## Open questions`.
+
 Posting to Jira and writing to the sheet are both visible to the whole team
 and can't be fully undone. **Draft first. Write only after the user
 explicitly confirms the drafts.**
@@ -84,6 +95,23 @@ check that first: a case of `cases.json` that is missing from
 `results.json`, or is still `not-automated` or `skipped` without a
 `manual` result, blocks the whole story. Draft nothing for it, neither
 Jira nor the sheet, and name the cases that still need a result.
+
+**Reporting early**: the tester may stop testing a story that already
+failed, since more results can't make it pass. It applies when
+`test-cases/<KEY>/.report-early.json` exists and nothing was tested after
+its `at`, or when the user asks for it here. Then the check above, and a
+plan that is newer than the last run, don't block the report:
+
+- The story's result is Failed (`row.sheetState`). With any other result,
+  this doesn't apply: stop and say so.
+- Report the app defects of cases that are still in `cases.json`. Leave out
+  results of cases the plan no longer has.
+- Say in one line of the story comment that testing stopped after these
+  findings, and name what wasn't tested, in plain words with the reason
+  when there is one. Never count those cases as passed.
+- When everything goes to a Bug, put that line in the Bug.
+- With a sheet, record the ticket's Failed result, and leave the rows of
+  cases without a result as they are.
 
 - **For Jira**: only cases with `classification: "app-defect"`. Never
   report `test-defect`, `environment`, `passed`, `skipped`, or
@@ -200,7 +228,7 @@ finding:
 
 ```markdown
 **E2E test run: <n> acceptance criteria not met**
-Tested by <tester> · Topic: <topic>
+Tested by <tester>
 Run: <runAt> · Environment: <appUrl> · <browser> · e2e <version>
 
 **<AC id>: <AC text, shortened if long>**
@@ -226,7 +254,7 @@ cause share one Bug, and its description lists both.
   ```markdown
   Found by e2e case <case id> while testing <KEY> (<story summary>).
 
-  **Tested by**: <tester> · **Topic**: <topic>
+  **Tested by**: <tester>
   **Environment**: <appUrl> · <browser> · <runAt>
 
   **Preconditions**
@@ -248,9 +276,9 @@ cause share one Bug, and its description lists both.
 - Priority: set it only if the field exists and the case's `priority`
   maps clearly onto it. Otherwise leave the default.
 
-`<tester>` and `<topic>` come from `session` in `results.json`. The tester
-is credited as plain text: don't @-mention them or set them as assignee or
-reporter, because the tester's Jira account isn't known.
+`<tester>` is `tester` in `results.json` (in an older file:
+`session.tester`). Credit them as plain text: don't @-mention them or set
+them as assignee or reporter, because the tester's Jira account isn't known.
 
 Comment and description bodies are Markdown. If the tool asks for
 Atlassian Document Format instead, convert them and keep the structure.
@@ -283,7 +311,7 @@ invent a convention.
   never by a column letter remembered from setup. If a header is missing
   or appears twice, stop and ask.
 - **The tester's own row only**: read the row's tester column. The row is
-  the tester's when it holds `session.tester`, alone or among several
+  the tester's when it holds `tester` from `results.json`, alone or among several
   names (`Olivier & Marc`).
   - Empty: the row may be recorded. When the result's tester column is
     the same column (a tab without a separate "Tested by"), writing the
@@ -298,7 +326,7 @@ invent a convention.
 - **Never write** a column in the tab's `neverWrite` list. Never write
   outside the result columns.
 - **Values**: the `sheetState`, then the other fields in the formats
-  `context.md` gives. Write the tester as recorded in the session, and
+  `context.md` gives. Write the tester as recorded in `results.json`, and
   defect references with the Jira keys from this report. A Bug drafted but
   not yet created has no key yet, so mark it `<new Bug>` in the draft and
   fill it in after posting.
